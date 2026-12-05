@@ -80,7 +80,7 @@ export default function EntryEditor({
             disabled={busy || saving || !title.trim()}
             onClick={() => void save()}
           >
-            {busy || saving ? '保存中…' : mode === 'create' ? '共享' : '保存'}
+            {busy || saving ? '保存中…' : mode === 'create' ? '创建' : '保存'}
           </button>
         </div>
         <VditorEditor

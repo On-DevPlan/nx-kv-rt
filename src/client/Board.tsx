@@ -60,11 +60,11 @@ function Column({
   const { setNodeRef, isOver } = useDroppable({ id });
   return (
     <section className={`rt-col${isOver ? ' is-over' : ''}`} ref={setNodeRef}>
-      <header className="rt-col-head">
+      <div className="rt-col-head">
         <span className={`rt-col-dot rt-col-dot-${id}`} />
         <span className="rt-col-title">{title}</span>
         <span className="rt-col-count">{count}</span>
-      </header>
+      </div>
       <div className="rt-col-body">
         {count === 0 ? (
           <button

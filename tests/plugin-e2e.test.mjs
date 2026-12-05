@@ -100,20 +100,23 @@ const idpServer = createServer((req, res) => {
     }
   }
   if (url.pathname.startsWith('/api/v1/kv')) {
+    // KV 按 groupId 分命名空间（与 devctr 一致）：组间互不可见。
     const key = decodeURIComponent(url.pathname.slice('/api/v1/kv/'.length));
+    const qGroup = url.searchParams.get('groupId') || '0';
     if (req.method === 'GET') {
-      return kv.has(key) ? json(200, { value: kv.get(key) }) : json(200, null);
+      const k = `${qGroup}:${key}`;
+      return kv.has(k) ? json(200, { value: kv.get(k) }) : json(200, null);
     }
     if (req.method === 'DELETE') {
-      kv.delete(key);
+      kv.delete(`${qGroup}:${key}`);
       return json(200, { message: 'deleted' });
     }
     if (req.method === 'POST') {
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', () => {
-        const { key: k, value } = JSON.parse(body || '{}');
-        kv.set(k, value);
+        const parsed = JSON.parse(body || '{}');
+        kv.set(`${parsed.groupId || '0'}:${parsed.key}`, parsed.value);
         json(200, { message: 'ok' });
       });
       return undefined;
@@ -304,4 +307,18 @@ test('status 回落：记住的组不在可见列表时切到第一个可用组'
   const st = await plugin.rpc.status(ctx);
   assert.notEqual(st.groupId, 999999);
   assert.equal(st.groupId, readSettings(db).groupId);
+});
+
+test('组隔离：不同 groupId 的 KV 命名空间互不可见', async () => {
+  await loginAgain();
+  const g = (await plugin.rpc.createGroup(ctx, { name: '隔离A' })).group;
+  await plugin.rpc.setGroup(ctx, { groupId: g.id });
+  await plugin.rpc.saveEntry(ctx, { groupId: g.id, title: '只在隔离A', text: 'x' });
+  const inA = await plugin.rpc.listEntries(ctx, { groupId: g.id, status: 'open' });
+  assert.equal(inA.entries.some((e) => e.title === '只在隔离A'), true);
+
+  const g2 = (await plugin.rpc.createGroup(ctx, { name: '隔离B' })).group;
+  await plugin.rpc.setGroup(ctx, { groupId: g2.id });
+  const inB = await plugin.rpc.listEntries(ctx, { groupId: g2.id, status: 'all' });
+  assert.equal(inB.entries.some((e) => e.title === '只在隔离A'), false);
 });

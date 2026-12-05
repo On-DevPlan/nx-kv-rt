@@ -1,6 +1,6 @@
 // 「远程任务」页：devctr 组 = 共享范围。看板（未领取/已完成）+ vditor 编辑器 + 图片预览。
 // 语义：组内条目本来就是共享的，所以动作叫「新建任务」，不再强调"共享"。
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
 import type { RtEntry, RtGroup } from '../shared/types.js';
 import { importRemoteEntry } from './import-flow.js';
@@ -50,16 +50,18 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
+  // 请求序号：快速切组时只接受最后一次响应，避免旧组数据覆盖新组。
+  const reqSeq = useRef(0);
   const loadEntries = useCallback(async () => {
+    const seq = ++reqSeq.current;
     setLoading(true);
     try {
-      // 一次拿全（open + done），看板两列共用一份数据。
       const data = (await api.rpc('listEntries', { status: 'all' })) as { entries: RtEntry[] };
-      setEntries(data.entries);
+      if (seq === reqSeq.current) setEntries(data.entries);
     } catch (e) {
-      setErr(String((e as Error)?.message || e));
+      if (seq === reqSeq.current) setErr(String((e as Error)?.message || e));
     } finally {
-      setLoading(false);
+      if (seq === reqSeq.current) setLoading(false);
     }
   }, [api]);
 
@@ -90,6 +92,27 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
     return () => clearTimeout(t);
   }, [msg]);
 
+  // 组菜单：点外部或 Esc 关闭。
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (groupMode !== 'menu') return undefined;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (menuRef.current?.contains(t) || triggerRef.current?.contains(t)) return;
+      setGroupMode('');
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGroupMode('');
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [groupMode]);
+
   const uploadImage = useCallback(
     async (file: File): Promise<string> => {
       const dataB64 = await new Promise<string>((resolve, reject) => {
@@ -111,6 +134,7 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
   async function switchGroup(groupId: number) {
     if (!status) return;
     setStatus({ ...status, groupId });
+    setEntries([]); // 先清空：切组窗口内不能残留上一组的卡片
     await api.rpc('setGroup', { groupId });
     await loadEntries();
   }
@@ -130,6 +154,7 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
       if (groupMode === 'create') {
         const r = (await api.rpc('createGroup', { name })) as { group: RtGroup };
         await api.rpc('setGroup', { groupId: r.group.id });
+        setEntries([]);
         setMsg(`已创建「${name}」`);
       } else if (groupMode === 'rename' && status?.groupId) {
         await api.rpc('renameGroup', { groupId: status.groupId, name });
@@ -292,13 +317,15 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
         </div>
       ) : (
         <>
-          <header className="rt-head2">
+          <div className="rt-head2">
             <div className="rt-user" title={status.user}>
               <span className="rt-avatar">{name.slice(0, 1).toUpperCase()}</span>
               <span className="rt-user-name">{name}</span>
             </div>
             <span className="rt-vline" />
+            <div className="rt-group-wrap">
             <button
+              ref={triggerRef}
               className="rt-group-trigger"
               title={`当前工作空间：${currentGroup?.name || '—'}（点击切换 / 管理）`}
               onClick={() => setGroupMode(groupMode === 'menu' ? '' : 'menu')}
@@ -310,6 +337,27 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
               ) : null}
               <span className="rt-chevron">⌄</span>
             </button>
+            {groupMode === 'menu' ? (
+              <div className="rt-pop" ref={menuRef}>
+                <div className="rt-pop-list">
+                {(status.groups || []).map((g) => (
+                  <button
+                    key={g.id}
+                    className={`rt-pop-item${g.id === status.groupId ? ' is-current' : ''}`}
+                    onClick={() => { setGroupMode(''); if (g.id !== status.groupId) void switchGroup(g.id); }}
+                  >
+                    {g.id === status.groupId ? '✓ ' : ''}{g.name}
+                    {g.members && g.members > 1 ? <span className="rt-pop-meta">共享 · {g.members} 人</span> : null}
+                  </button>
+                ))}
+                </div>
+                <div className="rt-pop-sep" />
+                <button className="rt-pop-item" onClick={() => { setGroupMode('create'); setGroupInput(''); }}>新建工作空间</button>
+                <button className="rt-pop-item" onClick={() => { setGroupMode('rename'); setGroupInput(currentGroup?.name || ''); }}>重命名当前工作空间</button>
+                <button className="rt-pop-item rt-pop-danger" onClick={() => void deleteGroup()}>删除当前工作空间</button>
+              </div>
+            ) : null}
+            </div>
             <span style={{ flex: 1 }} />
             <input
               className="rt-input rt-search"
@@ -322,26 +370,9 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
             </button>
             <button className="rt-icon-btn" title="刷新" onClick={() => void loadEntries()}>↻</button>
             <button className="rt-btn rt-btn-ghost rt-btn-mini" title="退出登录" onClick={() => void logout()}>退出</button>
-          </header>
+          </div>
 
-          {groupMode === 'menu' ? (
-            <div className="rt-pop">
-              {(status.groups || []).map((g) => (
-                <button
-                  key={g.id}
-                  className={`rt-pop-item${g.id === status.groupId ? ' is-current' : ''}`}
-                  onClick={() => { setGroupMode(''); if (g.id !== status.groupId) void switchGroup(g.id); }}
-                >
-                  {g.id === status.groupId ? '✓ ' : ''}{g.name}
-                  {g.members && g.members > 1 ? <span className="rt-pop-meta">共享 · {g.members} 人</span> : null}
-                </button>
-              ))}
-              <div className="rt-pop-sep" />
-              <button className="rt-pop-item" onClick={() => { setGroupMode('create'); setGroupInput(''); }}>新建工作空间</button>
-              <button className="rt-pop-item" onClick={() => { setGroupMode('rename'); setGroupInput(currentGroup?.name || ''); }}>重命名当前工作空间</button>
-              <button className="rt-pop-item rt-pop-danger" onClick={() => void deleteGroup()}>删除当前工作空间</button>
-            </div>
-          ) : null}
+
 
           {groupMode === 'create' || groupMode === 'rename' ? (
             <div className="rt-inline-form">
