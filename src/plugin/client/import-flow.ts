@@ -36,13 +36,17 @@ export async function importRemoteEntry(
   if (!created) throw new Error('本地任务创建失败（正文为空或落点无效）');
 
   const failures: string[] = [];
+  // attach 按「cwd 或主题 key」定位任务；不带定位时服务端按自己进程的 cwd 找，必然 404。
+  const locate: Record<string, string> = api.ctx.cwd
+    ? { cwd: api.ctx.cwd }
+    : { key: String(api.ctx.topicKey || api.ctx.dirKey || '') };
   for (const img of prepared.images) {
     onStep?.(`挂附件 ${img.name}…`);
     try {
       const res = await fetch('/api/localtasks/attach', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: created.id, path: img.path, name: img.name, kind: 'image' }),
+        body: JSON.stringify({ id: created.id, ...locate, path: img.path, name: img.name, kind: 'image' }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
