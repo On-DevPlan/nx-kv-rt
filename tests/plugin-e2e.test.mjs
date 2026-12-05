@@ -172,6 +172,14 @@ after(() => {
   rmSync(kvHome, { recursive: true, force: true });
 });
 
+async function loginAgain() {
+  await plugin.rpc.oidcCallback(ctx, {
+    code: 'good-code',
+    verifier: 'verifier-1',
+    redirectUri: 'http://127.0.0.1:7877/plugins/nx-kv-rt/assets/oauth-callback.html',
+  });
+}
+
 const rtUrl = (path, token) =>
   fetch(backendBase + path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
 
@@ -277,4 +285,23 @@ test('markDone：open → done + note 回填；logout 清本机 JWT', async () =
   await plugin.rpc.logout(ctx);
   const st = await plugin.rpc.status(ctx);
   assert.equal(st.authed, false);
+});
+
+test('reopenEntry：已完成退回待办（清 doneAt/note）', async () => {
+  await loginAgain();
+  const seeded = await seedEntry('退回验证', '', false);
+  await plugin.rpc.markDone(ctx, { entryId: seeded.entry.id, note: '已领走' });
+  const reopened = await plugin.rpc.reopenEntry(ctx, { entryId: seeded.entry.id });
+  assert.equal(reopened.entry.status, 'open');
+  assert.equal(reopened.entry.doneAt, '');
+  assert.equal(reopened.entry.doneNote, '');
+});
+
+test('status 回落：记住的组不在可见列表时切到第一个可用组', async () => {
+  await loginAgain();
+  const { writeSettings, readSettings } = await import('../src/server/store.js');
+  writeSettings(db, { groupId: 999999 });
+  const st = await plugin.rpc.status(ctx);
+  assert.notEqual(st.groupId, 999999);
+  assert.equal(st.groupId, readSettings(db).groupId);
 });
