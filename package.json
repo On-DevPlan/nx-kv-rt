@@ -1,6 +1,6 @@
 {
   "name": "nx-kv-rt",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "nx-kv 远程共享任务：独立远程服务（条目展示 + 快速共享 + OIDC 统一登录）与 nx-kv pretask 插件（从远程任务创建本地任务、图片自动落附件）",
   "keywords": [
     "nx-kv",
@@ -54,7 +54,7 @@
     "build:server": "tsc -p tsconfig.server.json && vite build --config vite.server.config.ts",
     "build:client": "vite build --config vite.config.ts",
     "build:rt": "tsc -p tsconfig.rt.json && node scripts/copy-panel.mjs",
-    "build": "npm run build:server && npm run build:client && npm run build:rt && node scripts/copy-icon.mjs && node scripts/check-bundles.mjs",
+    "build": "npm run build:server && npm run build:client && node scripts/copy-callback.mjs && npm run build:rt && node scripts/copy-icon.mjs && node scripts/check-bundles.mjs",
     "dev": "nx-kv plugin dev .",
     "dev:check": "nx-kv plugin dev . --check",
     "test": "node --import tsx --test tests/*.test.mjs",

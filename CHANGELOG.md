@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+### Added
+
+- **OIDC 统一登录直通**：插件设置页/中间页一个「OIDC 统一登录」按钮——浏览器拉起 go-ah 登录授权，
+  回跳后自动换 token，**免手工贴令牌**。服务地址 / issuer / client_id 默认写死
+  （`http://47.110.80.47:8910` / `:8082` / `nx-kv-rt`），环境变量可覆盖。
+- **rt 服务认 goah access_token**：非 PAT 的 Bearer 令牌走 IdP userinfo 校验（60s 身份缓存），
+  插件与 rt 之间不再需要自签令牌；PAT 路径原样保留。
+- access_token 过期自动用 refresh_token 续期；续期失败清登录态回到登录按钮。
+- 回跳收口页 `assets/oauth-callback.html`（宿主插件静态路由直发）；未选工作空间时自动回落第一个。
+
+### Fixed
+
+- rt 服务：async 化鉴权后 `return promise` 吞掉 HttpError 的老坑（401 变 500），全部改 `return await`。
+- 服务地址宽容归一（裸 host:port 自动补 http://，大小写不敏感）。
+
+### Changed
+
+- 插件设置存储 v2（+refresh_token / expires_at）；插件版本号 0.2.0。
+
 ## [0.1.0] - 2026-12-05
 
 ### Added

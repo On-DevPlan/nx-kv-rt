@@ -1,11 +1,24 @@
 // nx-kv-rt 插件 server 半侧：pretask 面板入口 + 自有 RPC。
 //
+// 登录口径：插件自己当 OIDC RP（公共客户端 + PKCE），浏览器被拉去 goah 统一登录，
+// 回跳后由这里用授权码换 goah access_token；之后的 API 调用直接带这个 token，
+// rt 侧拿它去 goah userinfo 校验——全程没有「手工贴令牌」这一环。
+// 服务地址 / issuer / client_id 都有写死的默认值（见 oidc.ts），装上就能点登录。
+//
 // 分工：图片下载/远程访问都在这里（node 进程）；任务创建与挂附件由 client 半侧走
 // 宿主 API（createDraft → POST /api/localtasks/attach）——宿主契约要求附件操作
 // 经过宿主附件仓，插件不直接写宿主的表。
 import { definePlugin, paramsOf } from 'nx-kv/plugin-sdk';
 import type { PluginContext, EntryView } from 'nx-kv/plugin-sdk';
-import { migrateStorage, readSettings, writeSettings, STORAGE_VERSION } from './store.js';
+import { migrateStorage, readSettings, writeSettings, effectiveBaseUrl, STORAGE_VERSION } from './store.js';
+import {
+  authorizeUrl,
+  DEFAULT_BASE_URL,
+  DEFAULT_CLIENT_ID,
+  DEFAULT_ISSUER,
+  exchangeCode,
+  refreshGrant,
+} from './oidc.js';
 import { rtDownloadDir, RtClient, RtRemoteError } from './remote.js';
 import type { RtEntry } from '../shared/types.js';
 
@@ -17,9 +30,43 @@ interface PreparedEntry {
   body: string;
 }
 
+/** 到期前 60 秒就续期，避免请求打到一半正好过期。 */
+const REFRESH_SKEW_MS = 60_000;
+
+/** 调 rt 之前保证 token 可用：没登录 / 过期且续不了 → 清掉并按 401 抛（UI 回到登录按钮）。 */
+async function ensureToken(ctx: PluginContext): Promise<void> {
+  const s = readSettings(ctx.storage);
+  if (!s.token) throw new RtRemoteError(401, '还没登录（点「OIDC 统一登录」）');
+  if (!s.expiresAt || Date.now() < s.expiresAt - REFRESH_SKEW_MS) return;
+  if (!s.refreshToken) {
+    writeSettings(ctx.storage, { token: '', expiresAt: 0 });
+    throw new RtRemoteError(401, '登录已过期，请重新登录');
+  }
+  try {
+    const grant = await refreshGrant({ refreshToken: s.refreshToken });
+    writeSettings(ctx.storage, {
+      token: grant.accessToken,
+      refreshToken: grant.refreshToken || s.refreshToken,
+      expiresAt: grant.expiresAt,
+    });
+  } catch {
+    writeSettings(ctx.storage, { token: '', refreshToken: '', expiresAt: 0 });
+    throw new RtRemoteError(401, '登录已过期，请重新登录');
+  }
+}
+
+/** rt 返回 401（token 被吊销 / IdP 侧失效）：清登录态，让 UI 重新显示登录按钮。 */
+function clearOn401(ctx: PluginContext, e: unknown): never {
+  if (e instanceof RtRemoteError && e.status === 401) {
+    writeSettings(ctx.storage, { token: '', refreshToken: '', expiresAt: 0 });
+    throw new RtRemoteError(401, '登录已失效，请重新登录');
+  }
+  throw e;
+}
+
 export default definePlugin({
   id: 'nx-kv-rt',
-  version: '0.1.0',
+  version: '0.2.0',
   api: '^1',
   name: '远程共享任务',
   description: '从远程共享任务列表（nx-kv-rt 服务）创建本地任务：远程图片自动下载并挂为附件，领取后远程条目标记 done。',
@@ -48,21 +95,26 @@ export default definePlugin({
     throw new Error('远程共享任务入口通过面板创建任务，不走 pretask.draft');
   },
   rpc: {
-    /** 连接状态：设置页首屏 / 中间页的未配置提示都靠它。 */
+    /** 连接状态：设置页首屏 / 中间页的未登录提示都靠它。 */
     async status(ctx: PluginContext) {
       const settings = readSettings(ctx.storage);
-      const client = new RtClient(ctx.storage);
       const base = {
-        baseUrl: settings.baseUrl,
+        baseUrl: effectiveBaseUrl(settings),
+        defaultBaseUrl: DEFAULT_BASE_URL,
+        baseUrlOverridden: !!settings.baseUrl,
         hasToken: !!settings.token,
+        issuer: DEFAULT_ISSUER,
+        clientId: DEFAULT_CLIENT_ID,
         groupId: settings.groupId,
-        configured: client.configured,
       };
-      if (!client.configured) return { ...base, authed: false, mode: '', user: '', groups: [] };
+      if (!settings.token) return { ...base, configured: false, authed: false, user: '', groups: [] };
       try {
+        await ensureToken(ctx);
+        const client = new RtClient(ctx.storage);
         const [who, groups] = await Promise.all([client.whoami(), client.groups()]);
         return {
           ...base,
+          configured: true,
           authed: who.authed,
           mode: who.mode,
           user: who.user,
@@ -71,33 +123,56 @@ export default definePlugin({
           groups,
         };
       } catch (e) {
-        return { ...base, authed: false, error: String((e as Error)?.message || e) };
+        if (e instanceof RtRemoteError && e.status === 401) {
+          writeSettings(ctx.storage, { token: '', refreshToken: '', expiresAt: 0 });
+          return { ...base, hasToken: false, configured: false, authed: false, user: '', groups: [] };
+        }
+        return { ...base, configured: true, authed: false, user: '', groups: [], error: String((e as Error)?.message || e) };
       }
     },
 
-    /** 保存连接（设置页）：拿候选配置先试连（whoami + groups），全绿才落库。 */
-    async configure(ctx: PluginContext, raw: unknown) {
+    /** client 半侧生成 PKCE / state 后拿授权地址（issuer / client_id 在这里补齐）。 */
+    async oidcAuthorizeUrl(_ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const redirectUri = String(params.redirectUri || '').trim();
+      const state = String(params.state || '').trim();
+      const challenge = String(params.challenge || '').trim();
+      if (!redirectUri || !state || !challenge) throw new Error('缺少 redirectUri / state / challenge');
+      return authorizeUrl({ redirectUri, state, challenge });
+    },
+
+    /** 回跳收口：授权码 + verifier 换 goah access_token，存进插件设置。 */
+    async oidcCallback(ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const code = String(params.code || '').trim();
+      const verifier = String(params.verifier || '').trim();
+      const redirectUri = String(params.redirectUri || '').trim();
+      if (!code || !verifier || !redirectUri) throw new Error('缺少 code / verifier / redirectUri');
+      const grant = await exchangeCode({ code, verifier, redirectUri });
+      writeSettings(ctx.storage, {
+        token: grant.accessToken,
+        refreshToken: grant.refreshToken,
+        expiresAt: grant.expiresAt,
+      });
+      return { ok: true, hasRefresh: !!grant.refreshToken };
+    },
+
+    /** 退出：清本机登录态（goah 侧全局会话不动）。 */
+    async logout(ctx: PluginContext) {
+      writeSettings(ctx.storage, { token: '', refreshToken: '', expiresAt: 0 });
+      return { ok: true };
+    },
+
+    /** 改服务地址（默认写死；只有连别的实例时才用）。空串 = 回落默认地址。 */
+    async setBaseUrl(ctx: PluginContext, raw: unknown) {
       const params = paramsOf(raw);
       let baseUrl = String(params.baseUrl || '').trim().replace(/\s+/g, '');
-      if (!baseUrl) throw new Error('缺少服务地址');
-      // 裸地址（host:port / localhost / IP）自动补 http://——本机与内网部署的常态写法。
-      if (!/^https?:\/\//i.test(baseUrl)) {
+      if (baseUrl && !/^https?:\/\//i.test(baseUrl)) {
         if (/^[^/:]+(:\d+)?(\/|$)/.test(baseUrl)) baseUrl = `http://${baseUrl}`;
         else throw new Error('服务地址要以 http(s):// 开头（例：http://47.x.x.x:8910，或直接填 localhost:8910）');
       }
-      baseUrl = baseUrl.replace(/\/+$/, '');
-      const token = String(params.token || '').trim();
-      if (!token) throw new Error('缺少接入令牌（远程面板「接入令牌」页签发）');
-      const candidate = new RtClient(ctx.storage, { baseUrl, token });
-      const who = await candidate.whoami();
-      if (!who.authed) throw new Error('令牌无效或已过期（远程面板重新签发一个）');
-      const groups = await candidate.groups();
-      writeSettings(ctx.storage, { baseUrl, token });
-      const settings = readSettings(ctx.storage);
-      // 记住的 group 已不存在（远端重建过）→ 回落到第一个，避免静默指空。
-      const groupId = groups.some((g) => g.id === settings.groupId) ? settings.groupId : groups[0]?.id || 0;
-      if (groupId !== settings.groupId) writeSettings(ctx.storage, { groupId });
-      return { ok: true, user: who.user, mode: who.mode, groups, groupId };
+      const next = writeSettings(ctx.storage, { baseUrl: baseUrl.replace(/\/+$/, '') });
+      return { ok: true, baseUrl: effectiveBaseUrl(next) };
     },
 
     async setGroup(ctx: PluginContext, raw: unknown) {
@@ -114,9 +189,14 @@ export default definePlugin({
       const groupId = Number(params.groupId || settings.groupId);
       if (!groupId) throw new RtRemoteError(0, '先选一个工作空间');
       const status = params.status === 'done' ? 'done' : params.status === 'all' ? undefined : 'open';
+      await ensureToken(ctx);
       const client = new RtClient(ctx.storage);
-      const entries = await client.entries(groupId, status as 'open' | 'done' | undefined);
-      return { entries, groupId };
+      try {
+        const entries = await client.entries(groupId, status as 'open' | 'done' | undefined);
+        return { entries, groupId };
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
     },
 
     /**
@@ -127,10 +207,16 @@ export default definePlugin({
       const params = paramsOf(raw);
       const entryId = Number(params.entryId || 0);
       if (!entryId) throw new Error('缺少 entryId');
+      await ensureToken(ctx);
       const client = new RtClient(ctx.storage);
       const settings = readSettings(ctx.storage);
-      const entries = await client.entries(settings.groupId, 'open');
-      const entry = entries.find((e) => e.id === entryId);
+      let entry: RtEntry | undefined;
+      try {
+        const entries = await client.entries(settings.groupId, 'open');
+        entry = entries.find((e) => e.id === entryId);
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
       if (!entry) throw new RtRemoteError(404, `远程条目 #${entryId} 不存在或已被领取`);
       const images: Array<{ path: string; name: string }> = [];
       for (let i = 0; i < entry.images.length; i++) {
@@ -153,9 +239,14 @@ export default definePlugin({
       const entryId = Number(params.entryId || 0);
       const note = String(params.note || '');
       if (!entryId) throw new Error('缺少 entryId');
+      await ensureToken(ctx);
       const client = new RtClient(ctx.storage);
-      const entry = await client.markDone(entryId, note);
-      return { ok: true, entry };
+      try {
+        const entry = await client.markDone(entryId, note);
+        return { ok: true, entry };
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
     },
   },
 });

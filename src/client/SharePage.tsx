@@ -1,11 +1,14 @@
-// 「远程任务」设置页：连接配置 + 登录态 + 查看共享任务 + 切换工作空间。
+// 「远程任务」设置页：OIDC 统一登录 + 登录态 + 查看共享任务 + 切换工作空间。
 import { useCallback, useEffect, useState } from 'react';
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
 import type { RtEntry, RtGroup } from '../shared/types.js';
 import { importRemoteEntry } from './import-flow.js';
+import LoginCard from './LoginCard.js';
 
 interface Status {
   baseUrl: string;
+  defaultBaseUrl: string;
+  baseUrlOverridden: boolean;
   hasToken: boolean;
   configured: boolean;
   authed: boolean;
@@ -18,21 +21,14 @@ interface Status {
 
 export default function SharePage({ api }: { api: PluginClientApi }) {
   const [status, setStatus] = useState<Status | null>(null);
-  const [baseUrl, setBaseUrl] = useState('');
-  const [token, setToken] = useState('');
+  const [baseUrlInput, setBaseUrlInput] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [tab, setTab] = useState<'open' | 'done'>('open');
   const [entries, setEntries] = useState<RtEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(0);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-
-  // 「已连接」提示是瞬态：几秒后淡出，常驻状态只留卡内徽章，不做双重展示。
-  useEffect(() => {
-    if (!msg) return undefined;
-    const t = setTimeout(() => setMsg(''), 4000);
-    return () => clearTimeout(t);
-  }, [msg]);
 
   const loadEntries = useCallback(async (groupId: number, which: 'open' | 'done') => {
     setEntries([]);
@@ -50,8 +46,8 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
     try {
       const s = (await api.rpc('status')) as Status;
       setStatus(s);
-      setBaseUrl(s.baseUrl);
-      if (s.configured && s.groupId) await loadEntries(s.groupId, tab);
+      setBaseUrlInput(s.baseUrl);
+      if (s.authed && s.groupId) await loadEntries(s.groupId, tab);
     } catch (e) {
       setErr(String((e as Error)?.message || e));
     } finally {
@@ -61,7 +57,6 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
 
   useEffect(() => {
     void refresh();
-    // tab 变化重拉条目（连接状态不用重查）。
   }, [refresh]);
 
   async function switchTab(which: 'open' | 'done') {
@@ -69,29 +64,29 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
     if (status?.groupId) await loadEntries(status.groupId, which);
   }
 
-  async function connect() {
-    setErr('');
-    setMsg('');
-    try {
-      const result = (await api.rpc('configure', { baseUrl, token })) as {
-        user: string;
-        mode: string;
-        groups: RtGroup[];
-        groupId: number;
-      };
-      setMsg(`已连接：${result.user}（${result.mode === 'oidc' ? 'OIDC 统一登录' : 'dev 模式'}）`);
-      setToken('');
-      await refresh();
-    } catch (e) {
-      setErr(String((e as Error)?.message || e));
-    }
-  }
-
   async function switchGroup(groupId: number) {
     if (!status) return;
     setStatus({ ...status, groupId });
     await api.rpc('setGroup', { groupId });
     await loadEntries(groupId, tab);
+  }
+
+  async function logout() {
+    await api.rpc('logout');
+    setEntries([]);
+    setMsg('已退出登录');
+    await refresh();
+  }
+
+  async function saveBaseUrl() {
+    setErr('');
+    try {
+      const r = (await api.rpc('setBaseUrl', { baseUrl: baseUrlInput })) as { baseUrl: string };
+      setMsg(`服务地址已设为 ${r.baseUrl}`);
+      await refresh();
+    } catch (e) {
+      setErr(String((e as Error)?.message || e));
+    }
   }
 
   async function importOne(entryId: number) {
@@ -115,60 +110,45 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
       {err ? <div className="rt-error">{err}</div> : null}
       {msg ? <div className="rt-ok">{msg}</div> : null}
 
-      <div className="rt-card">
-        <div className="rt-card-head">
-          <span className="rt-card-title">连接远程服务</span>
-          {status?.configured ? (
-            <span className={`rt-badge ${status.authed ? 'rt-badge-open' : 'rt-badge-warn'}`}>
-              {status.authed ? `已登录 · ${status.user}` : '未登录 / 令牌失效'}
-            </span>
-          ) : null}
-        </div>
-        <div className="rt-form">
-          <label className="rt-field">
-            <span>服务地址</span>
-            <input
-              className="rt-input"
-              type="text"
-              value={baseUrl}
-              placeholder="http://47.x.x.x:8910"
-              onChange={(e) => setBaseUrl(e.target.value)}
-            />
-          </label>
-          <label className="rt-field">
-            <span>接入令牌</span>
-            <input
-              className="rt-input"
-              type="password"
-              value={token}
-              placeholder="粘贴远程面板签发的令牌（rtp_…）"
-              onChange={(e) => setToken(e.target.value)}
-            />
-            <span className="rt-meta">
-              {status?.hasToken ? '已保存令牌；换填新令牌再点「保存并验证」即可覆盖。' : '在远程面板「接入令牌」页签发，只显示一次。'}
-            </span>
-          </label>
-          <div className="rt-row">
-            <button className="rt-btn rt-btn-primary" disabled={!baseUrl || !token} onClick={() => void connect()}>
-              保存并验证
-            </button>
-            <button
-              className="rt-btn"
-              disabled={!baseUrl}
-              onClick={() => window.open(baseUrl, '_blank')}
-              title="打开远程面板：OIDC 统一登录 / 共享条目 / 签发令牌"
-            >
-              打开远程面板
-            </button>
-          </div>
-          <div className="rt-meta" style={{ marginTop: 10 }}>
-            领取方的完整链路：这里连上远程 → 新建页「从远程任务列表创建…」挑条目 → 图片自动下载挂附件 → 远程条目转 done。
-          </div>
-        </div>
-      </div>
-
-      {status?.configured ? (
+      {!status?.authed ? (
         <>
+          {status?.error ? <div className="rt-error">远程服务暂不可达：{status.error}</div> : null}
+          <LoginCard api={api} baseUrl={status?.baseUrl || ''} onError={setErr} />
+          <div className="rt-card">
+            <button className="rt-btn rt-btn-small" onClick={() => setShowAdvanced((v) => !v)}>
+              {showAdvanced ? '收起高级设置' : '高级设置（改服务地址）'}
+            </button>
+            {showAdvanced ? (
+              <div className="rt-form" style={{ marginTop: 8 }}>
+                <label className="rt-field">
+                  <span>远程服务地址（默认 {status?.defaultBaseUrl || '—'}；留空 = 用默认）</span>
+                  <input
+                    className="rt-input"
+                    type="text"
+                    value={baseUrlInput}
+                    placeholder="默认已写死，连别的实例时才改"
+                    onChange={(e) => setBaseUrlInput(e.target.value)}
+                  />
+                </label>
+                <button className="rt-btn" onClick={() => void saveBaseUrl()}>保存地址</button>
+              </div>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="rt-card">
+            <div className="rt-card-head">
+              <span className="rt-card-title">登录态</span>
+              <span className="rt-badge rt-badge-open">已登录 · {status.user}</span>
+              <span style={{ flex: 1 }} />
+              <button className="rt-btn rt-btn-small" onClick={() => void logout()}>退出登录</button>
+            </div>
+            <div className="rt-meta" style={{ marginTop: 6 }}>
+              统一登录平台 {status.mode === 'oidc' ? 'OIDC' : status.mode || '—'} · 远程服务 {status.baseUrl}
+            </div>
+          </div>
+
           <div className="rt-card">
             <div className="rt-card-head">
               <span className="rt-card-title">工作空间与共享任务</span>
@@ -211,7 +191,7 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
             ))}
           </div>
         </>
-      ) : null}
+      )}
     </div>
   );
 }

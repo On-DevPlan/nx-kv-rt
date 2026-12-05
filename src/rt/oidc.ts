@@ -98,3 +98,29 @@ export async function exchangeIdentity(
   const name = String(info.preferred_username || info.name || info.email || sub);
   return { sub, name };
 }
+
+/**
+ * 用 goah 的 access_token 直接换身份（插件「OIDC 统一登录」直通时用）：
+ * 令牌是否有效由 IdP 的 userinfo 端点裁决，rt 不解析也不存令牌。
+ * 无效 / 过期返回 null，由调用方按未登录处理。
+ */
+export async function introspectAccessToken(
+  d: OidcDiscovery,
+  token: string,
+): Promise<{ sub: string; name: string } | null> {
+  let res: Response;
+  try {
+    res = await fetch(d.userinfo_endpoint, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch {
+    return null;
+  }
+  if (!res.ok) return null;
+  const info = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const sub = String(info.sub ?? '');
+  if (!sub) return null;
+  const name = String(info.preferred_username || info.name || info.email || sub);
+  return { sub, name };
+}

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { PluginDb } from 'nx-kv/plugin-sdk';
 import type { RtEntry, RtGroup, RtWhoami } from '../shared/types.js';
-import { readSettings, type RtSettings } from './store.js';
+import { effectiveBaseUrl, readSettings, type RtSettings } from './store.js';
 
 const TIMEOUT_MS = 20000;
 
@@ -19,16 +19,18 @@ export class RtClient {
 
   /** overrides 用于「保存前先拿候选配置试连」——不落库就能校验。 */
   constructor(db: PluginDb, overrides: Partial<RtSettings> = {}) {
-    this.settings = { ...readSettings(db), ...overrides };
+    const base = readSettings(db);
+    // 服务地址留空时用写死的默认地址（装上就能用，不必先填地址）。
+    this.settings = { ...base, baseUrl: effectiveBaseUrl(base), ...overrides };
   }
 
   get configured(): boolean {
-    return !!(this.settings.baseUrl && this.settings.token);
+    return !!this.settings.token;
   }
 
   private async call<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
-    if (!this.configured) {
-      throw new RtRemoteError(0, '还没配置远程服务（服务地址 + 接入令牌），先到「远程任务」设置页连上');
+    if (!this.settings.token) {
+      throw new RtRemoteError(401, '还没登录（点「OIDC 统一登录」）');
     }
     const headers: Record<string, string> = { authorization: `Bearer ${this.settings.token}` };
     let body: string | undefined;

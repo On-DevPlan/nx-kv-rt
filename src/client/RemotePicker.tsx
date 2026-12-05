@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
 import type { RtEntry, RtGroup } from '../shared/types.js';
 import { importRemoteEntry } from './import-flow.js';
+import LoginCard from './LoginCard.js';
 
 interface Status {
   baseUrl: string;
@@ -30,8 +31,13 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
     setErr('');
     try {
       const s = (await api.rpc('status')) as Status;
+      // 没选过工作空间时回落到第一个（选一次就会持久化）。
+      if (s.authed && !s.groupId && s.groups && s.groups.length) {
+        s.groupId = s.groups[0].id;
+        await api.rpc('setGroup', { groupId: s.groupId });
+      }
       setStatus(s);
-      if (s.configured && s.groupId) {
+      if (s.authed && s.groupId) {
         const data = (await api.rpc('listEntries', {})) as { entries: RtEntry[] };
         setEntries(data.entries);
       } else {
@@ -74,26 +80,14 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
     }
   }
 
-  if (loading && !status) return <div className="rt-page"><div className="rt-muted">读取远程连接状态…</div></div>;
+  if (loading && !status) return <div className="rt-page"><div className="rt-muted">读取登录态…</div></div>;
 
-  if (!status?.configured) {
+  // 未登录：直接给登录按钮（不用绕去设置页）。
+  if (!status?.authed) {
     return (
       <div className="rt-page">
-        <div className="rt-note">
-          还没连接远程共享任务服务。先到「远程任务」设置页填服务地址与接入令牌。
-        </div>
-        <button className="rt-btn rt-btn-primary" onClick={() => api.navigate('#/plugin/nx-kv-rt/share')}>
-          去连接远程服务
-        </button>
-      </div>
-    );
-  }
-
-  if (status.error) {
-    return (
-      <div className="rt-page">
-        <div className="rt-error">远程服务连接失败：{status.error}</div>
-        <button className="rt-btn" onClick={() => void refresh()}>重试</button>
+        {status?.error ? <div className="rt-error">远程服务暂不可达：{status.error}</div> : null}
+        <LoginCard api={api} baseUrl={status?.baseUrl || ''} onError={setErr} />
       </div>
     );
   }

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>nx-kv-rt · 统一登录</title>
+</head>
+<body style="margin:0;padding:60px 20px;font:14px/1.7 -apple-system,'Segoe UI','Microsoft YaHei',sans-serif;text-align:center;color:#222">
+  <p id="msg" style="font-size:13px;color:#4b515a">正在完成统一登录…</p>
+  <p><a id="back" href="/#/plugin/nx-kv-rt/share" style="display:none;color:#2f6f5e">返回「远程任务」</a></p>
+  <script>
+    // goah 回跳的收口页：校验 state → 调插件 rpc 用授权码 + verifier 换 goah access_token → 回插件页。
+    (async () => {
+      const q = new URLSearchParams(location.search);
+      const msg = document.getElementById('msg');
+      const back = document.getElementById('back');
+      const done = (text) => {
+        msg.textContent = text;
+        back.style.display = 'inline';
+      };
+      try {
+        const err = q.get('error');
+        if (err) throw new Error('授权未通过：' + err + (q.get('error_description') ? '（' + q.get('error_description') + '）' : ''));
+        const saved = JSON.parse(sessionStorage.getItem('nxkvrt.pkce') || 'null');
+        const code = q.get('code');
+        const state = q.get('state');
+        if (!saved || !code || !state || saved.state !== state) {
+          throw new Error('登录状态已失效（state 不匹配或会话被清），回插件页重新点登录');
+        }
+        const res = await fetch('/api/plugins/rpc', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            pluginId: 'nx-kv-rt',
+            method: 'oidcCallback',
+            params: { code, verifier: saved.verifier, redirectUri: saved.redirectUri },
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.ok === false) throw new Error(body.message || body.error || 'HTTP ' + res.status);
+        sessionStorage.removeItem('nxkvrt.pkce');
+        location.replace('/#/plugin/nx-kv-rt/share');
+      } catch (e) {
+        done('登录失败：' + (e && e.message ? e.message : e));
+      }
+    })();
+  </script>
+</body>
+</html>

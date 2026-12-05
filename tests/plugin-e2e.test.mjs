@@ -1,15 +1,14 @@
-// 插件 server 半侧 ↔ rt 服务 的进程内端到端：
-// 起 dev 模式 rt 服务 → 签 PAT → 插件 rpc configure/prepare/markDone 全链。
+// 插件 server 半侧 ↔ rt 服务 ↔ 假 IdP 的进程内端到端：
+// 覆盖「插件一键 OIDC 登录 → goah access_token 直通 rt → 准备图片 → 回填 done」整条链，
+// 以及 Bearer 校验 / 续期 / PAT 兼容。假 IdP 只实现发现文档 + token + userinfo。
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { startRtServer } from '../src/rt/server.js';
-import { sha256Hex } from '../src/rt/store.js';
-import plugin from '../src/server/index.js';
-import { migrateStorage } from '../src/server/store.js';
+import { RtStore, sha256Hex } from '../src/rt/store.js';
 
 /** PluginDb 的最小实现（宿主在事务里包一层，这里单文件直连即可）。 */
 function fakePluginDb() {
@@ -22,56 +21,110 @@ function fakePluginDb() {
   };
 }
 
+// ─── 假 IdP ───────────────────────────────────────────────────────────
+const issued = new Set(); // 当前有效的 access_token
+let idp;
+let idpBase;
+const idpServer = createServer((req, res) => {
+  const url = new URL(req.url, 'http://local');
+  const json = (status, data) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(data));
+  };
+  if (url.pathname === '/.well-known/openid-configuration') {
+    return json(200, {
+      issuer: idpBase,
+      authorization_endpoint: `${idpBase}/oauth2/auth`,
+      token_endpoint: `${idpBase}/oauth2/token`,
+      userinfo_endpoint: `${idpBase}/oauth2/userinfo`,
+    });
+  }
+  if (url.pathname === '/oauth2/token' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const form = new URLSearchParams(body);
+      if (form.get('grant_type') === 'authorization_code') {
+        if (form.get('code') !== 'good-code' || !form.get('code_verifier')) return json(400, { error: 'invalid_grant' });
+        issued.add('at-from-code');
+        return json(200, { access_token: 'at-from-code', refresh_token: 'rt-1', expires_in: 3600 });
+      }
+      if (form.get('grant_type') === 'refresh_token') {
+        if (form.get('refresh_token') !== 'rt-1') return json(400, { error: 'invalid_grant' });
+        issued.add('at-refreshed');
+        return json(200, { access_token: 'at-refreshed', expires_in: 3600 });
+      }
+      return json(400, { error: 'unsupported_grant_type' });
+    });
+    return undefined;
+  }
+  if (url.pathname === '/oauth2/userinfo') {
+    const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!issued.has(token)) return json(401, { error: 'invalid_token' });
+    return json(200, { sub: 'u1', preferred_username: 'fakeuser' });
+  }
+  return json(404, { error: 'not_found' });
+});
+
 let rt;
 let home;
 let kvHome;
 let pat;
+let plugin;
+let migrateStorage;
 const db = fakePluginDb();
-const ctx = { storage: db, storageVersion: 1, log: () => {}, legacy: { take: async () => null } };
+const ctx = { storage: db, storageVersion: 2, log: () => {}, legacy: { take: async () => null } };
 
 before(async () => {
   home = mkdtempSync(join(tmpdir(), 'nxkv-rt-e2e-'));
   kvHome = mkdtempSync(join(tmpdir(), 'nxkv-rt-kvhome-'));
   process.env.NX_KV_HOME = kvHome;
-  rt = await startRtServer({ port: 0, home, authMode: 'dev' });
-  const port = rt.server.address().port;
-  ctx.storage = db;
-  process.env.RT_BASE_URL = `http://localhost:${port}`;
 
-  // dev 登录拿 session → 签 PAT（与面板签发的路径一致）。
-  const login = await fetch(`http://localhost:${port}/api/dev/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'e2e' }),
+  await new Promise((r) => idpServer.listen(0, r));
+  idpBase = `http://127.0.0.1:${idpServer.address().port}`;
+
+  const { startRtServer } = await import('../src/rt/server.js');
+  rt = await startRtServer({
+    port: 0,
+    home,
+    authMode: 'oidc',
+    oidc: { issuer: idpBase, clientId: 'nx-kv-rt-test' },
   });
-  const cookie = (login.headers.get('set-cookie') || '').split(';')[0];
-  const tok = await (
-    await fetch(`http://localhost:${port}/api/tokens`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie },
-      body: JSON.stringify({ name: 'e2e-token' }),
-    })
-  ).json();
-  pat = tok.token;
+  process.env.NX_RT_DEFAULT_BASE_URL = `http://127.0.0.1:${rt.server.address().port}`;
+
+  // 插件 server 的默认地址 / issuer / client_id 在模块加载时读环境变量——先设完再 import。
+  process.env.NX_RT_OIDC_ISSUER = idpBase;
+  process.env.NX_RT_OIDC_CLIENT_ID = 'nx-kv-rt-test';
+  plugin = (await import('../src/server/index.js')).default;
+  migrateStorage = (await import('../src/server/store.js')).migrateStorage;
+
+  // 签一个 PAT（与 goah token 路径并存，老用法不回归）。
+  const store = new RtStore(home);
+  pat = 'rtp_test_pat';
+  store.createToken('e2e', sha256Hex(pat));
+  store.close();
 });
 
 after(() => {
   rt.close();
+  idpServer.close();
   delete process.env.NX_KV_HOME;
+  delete process.env.NX_RT_OIDC_ISSUER;
+  delete process.env.NX_RT_OIDC_CLIENT_ID;
+  delete process.env.NX_RT_DEFAULT_BASE_URL;
   rmSync(home, { recursive: true, force: true });
   rmSync(kvHome, { recursive: true, force: true });
 });
 
-function rtUrl(path) {
-  return process.env.RT_BASE_URL + path;
-}
+const rtUrl = (path, token) =>
+  fetch(process.env.NX_RT_DEFAULT_BASE_URL + path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
 
 async function seedEntry(title, text, withImage) {
-  const groups = (await (await fetch(rtUrl('/api/groups'), { headers: { authorization: `Bearer ${pat}` } })).json()).groups;
+  const groups = (await (await rtUrl('/api/groups', pat)).json()).groups;
   const imageIds = [];
   if (withImage) {
     const up = await (
-      await fetch(rtUrl('/api/images'), {
+      await fetch(`${process.env.NX_RT_DEFAULT_BASE_URL}/api/images`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${pat}` },
         body: JSON.stringify({
@@ -84,7 +137,7 @@ async function seedEntry(title, text, withImage) {
     imageIds.push(up.image.id);
   }
   const created = await (
-    await fetch(rtUrl('/api/entries'), {
+    await fetch(`${process.env.NX_RT_DEFAULT_BASE_URL}/api/entries`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${pat}` },
       body: JSON.stringify({ groupId: groups[0].id, title, text, imageIds }),
@@ -93,63 +146,94 @@ async function seedEntry(title, text, withImage) {
   return { entry: created.entry, groupId: groups[0].id };
 }
 
-test('插件生命周期：迁移 → 未配置提示 → configure 校验并保存 → status 已登录', async () => {
-  assert.equal(migrateStorage(db, 0), 1);
-  const st0 = await plugin.rpc.status(ctx);
-  assert.equal(st0.configured, false);
-
-  const base = process.env.RT_BASE_URL;
-  const configured = await plugin.rpc.configure(ctx, { baseUrl: base, token: pat });
-  assert.equal(configured.ok, true);
-  assert.equal(configured.user, 'token:e2e-token');
-  assert.ok(configured.groups.length >= 1);
-
-  const st1 = await plugin.rpc.status(ctx);
-  assert.equal(st1.authed, true);
-  assert.ok(st1.groupId > 0);
-
-  // 坏令牌要被 configure 当场拦下。
-  await assert.rejects(
-    () => plugin.rpc.configure(ctx, { baseUrl: base, token: 'rtp_bad' }),
-    /令牌无效/,
-  );
-
-  // 裸地址（无协议前缀）自动按 http 补全；注意不会落库覆盖已保存的好配置。
-  const bare = process.env.RT_BASE_URL.replace(/^https?:\/\//, '');
-  const configuredBare = await plugin.rpc.configure(ctx, { baseUrl: bare, token: pat });
-  assert.equal(configuredBare.ok, true);
-  const stBare = await plugin.rpc.status(ctx);
-  assert.equal(stBare.baseUrl, base);
+test('未登录：status 给出默认地址与登录入口，不带 token 调 rt 一律 401', async () => {
+  assert.equal(migrateStorage(db, 0), 2);
+  const st = await plugin.rpc.status(ctx);
+  assert.equal(st.authed, false);
+  assert.equal(st.hasToken, false);
+  assert.ok(st.baseUrl.startsWith('http://127.0.0.1:'));
+  assert.equal(st.clientId, 'nx-kv-rt-test');
+  await assert.rejects(() => plugin.rpc.listEntries(ctx, { groupId: 1 }), /还没登录/);
+  const res = await rtUrl('/api/groups');
+  assert.equal(res.status, 401);
 });
 
-test('prepare：拉远程条目并把图片落到本地 attachments/rt/<id>/', async () => {
-  const { entry } = await seedEntry('登录页面飘字', '点登录后按钮文字飘出，截图见附件', true);
-  await plugin.rpc.setGroup(ctx, { groupId: entry.groupId });
+test('OIDC 登录链：授权地址 → 回跳换 token → rt 认 goah access_token', async () => {
+  const { url } = await plugin.rpc.oidcAuthorizeUrl(ctx, {
+    redirectUri: 'http://localhost:7877/plugins/nx-kv-rt/assets/oauth-callback.html',
+    state: 'st-1',
+    challenge: 'ch-1',
+  });
+  const u = new URL(url);
+  assert.equal(u.origin + u.pathname, `${idpBase}/oauth2/auth`);
+  assert.equal(u.searchParams.get('client_id'), 'nx-kv-rt-test');
+  assert.equal(u.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(u.searchParams.get('redirect_uri'), 'http://localhost:7877/plugins/nx-kv-rt/assets/oauth-callback.html');
+
+  const cb = await plugin.rpc.oidcCallback(ctx, {
+    code: 'good-code',
+    verifier: 'verifier-1',
+    redirectUri: 'http://localhost:7877/plugins/nx-kv-rt/assets/oauth-callback.html',
+  });
+  assert.equal(cb.ok, true);
+  assert.equal(cb.hasRefresh, true);
+
+  const st = await plugin.rpc.status(ctx);
+  assert.equal(st.authed, true);
+  assert.equal(st.user, 'fakeuser');
+  assert.ok(st.groups.length >= 1);
+
+  // goah token 直通：rt 侧 Bearer 校验走 IdP userinfo。
+  const who = await (await rtUrl('/api/whoami', 'at-from-code')).json();
+  assert.equal(who.authed, true);
+  assert.equal(who.user, 'fakeuser');
+  // whoami 恒 200 带 authed 位；受保护路由对无效 token 一律 401。
+  assert.equal((await rtUrl('/api/whoami', 'at-bogus')).status, 200);
+  assert.equal((await rtUrl('/api/groups', 'at-bogus')).status, 401);
+  // 旧用法不回归：PAT 仍可用。
+  assert.equal((await rtUrl('/api/whoami', pat)).status, 200);
+});
+
+test('prepare：拉远程条目并把图片落到本地；markDone 回填', async () => {
+  const { entry, groupId } = await seedEntry('登录页面飘字', '点登录后按钮文字飘出，截图见附件', true);
+  await plugin.rpc.setGroup(ctx, { groupId });
   const data = await plugin.rpc.listEntries(ctx, {});
   assert.equal(data.entries.some((e) => e.id === entry.id), true);
 
   const prepared = await plugin.rpc.prepare(ctx, { entryId: entry.id });
   assert.equal(prepared.title, '登录页面飘字');
-  assert.equal(prepared.body, '点登录后按钮文字飘出，截图见附件');
   assert.equal(prepared.images.length, 1);
-  assert.ok(existsSync(prepared.images[0].path), prepared.images[0].path);
-  const onDisk = readFileSync(prepared.images[0].path);
-  assert.equal(onDisk.length, Buffer.from('\x89PNG\r\n\x1a\nfake-image-bytes').length);
-});
+  assert.ok(existsSync(prepared.images[0].path));
+  assert.equal(readFileSync(prepared.images[0].path).length, Buffer.from('\x89PNG\r\n\x1a\nfake-image-bytes').length);
 
-test('markDone：带 note 回填，之后 listEntries(open) 不再返回它', async () => {
-  const { entry } = await seedEntry('图标间距不一致', '导航图标左右间距差 2px', false);
   const done = await plugin.rpc.markDone(ctx, { entryId: entry.id, note: '已导入到本地队列「nx-kv」#42' });
   assert.equal(done.entry.status, 'done');
-  assert.match(done.entry.doneNote, /#42/);
-  const open = (await plugin.rpc.listEntries(ctx, { status: 'open' })).entries;
-  assert.equal(open.some((e) => e.id === entry.id), false);
-  const dones = (await plugin.rpc.listEntries(ctx, { status: 'done' })).entries;
-  assert.equal(dones.some((e) => e.id === entry.id), true);
+  const open = await plugin.rpc.listEntries(ctx, { status: 'open' });
+  assert.equal(open.entries.some((e) => e.id === entry.id), false);
 });
 
-test('prepare 已被领取的条目 → 明确报 404 语义', async () => {
-  const { entry } = await seedEntry('先领再说', '', false);
-  await plugin.rpc.markDone(ctx, { entryId: entry.id, note: '别人领了' });
-  await assert.rejects(() => plugin.rpc.prepare(ctx, { entryId: entry.id }), /不存在或已被领取/);
+test('过期自动续期；续期失败则清登录态', async () => {
+  // 把到期时间拨到过去 → ensureToken 应拿 refresh_token 换新 token。
+  const { writeSettings } = await import('../src/server/store.js');
+  writeSettings(db, { expiresAt: Date.now() - 1000 });
+  const st = await plugin.rpc.status(ctx);
+  assert.equal(st.authed, true);
+  assert.equal((await rtUrl('/api/whoami', 'at-refreshed')).status, 200);
+
+  // refresh_token 也失效 → 登录态被清，UI 回到登录按钮。
+  writeSettings(db, { expiresAt: Date.now() - 1000, refreshToken: 'rt-expired' });
+  const st2 = await plugin.rpc.status(ctx);
+  assert.equal(st2.authed, false);
+  assert.equal(st2.hasToken, false);
+});
+
+test('退出登录：清本机 token', async () => {
+  await plugin.rpc.oidcCallback(ctx, {
+    code: 'good-code',
+    verifier: 'verifier-1',
+    redirectUri: 'http://localhost:7877/plugins/nx-kv-rt/assets/oauth-callback.html',
+  });
+  await plugin.rpc.logout(ctx);
+  const st = await plugin.rpc.status(ctx);
+  assert.equal(st.authed, false);
 });

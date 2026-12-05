@@ -13,6 +13,7 @@ import {
   authorizeUrl,
   discover,
   exchangeIdentity,
+  introspectAccessToken,
   newState,
   pkcePair,
   type OidcConfig,
@@ -84,6 +85,9 @@ export class RtServer {
   private readonly opts: RtServeOptions;
   private server: Server | null = null;
   private discovery: OidcDiscovery | null = null;
+  /** goah access_token 的身份缓存（sha256(token) → 用户名 + 到期）；IdP 校验只发生在冷启动/过期时。 */
+  private readonly idpCache = new Map<string, { user: string; exp: number }>();
+  private readonly IDP_CACHE_TTL_MS = 60_000;
 
   constructor(opts: RtServeOptions) {
     this.opts = { ...opts, panelDir: opts.panelDir || panelDirDefault() };
@@ -107,6 +111,14 @@ export class RtServer {
     if (cfg) {
       // 启动期预取发现文档：配置错误在起服务时就暴露，而不是第一次登录才炸。
       this.discovery = await discover({ ...cfg, redirectUri: 'http://localhost/auth/callback' });
+    } else if (this.opts.oidc?.issuer) {
+      // 非 OIDC 登录模式但给了 issuer：只为「认 goah access_token」预取发现文档。
+      this.discovery = await discover({
+        issuer: this.opts.oidc.issuer,
+        clientId: this.opts.oidc.clientId || '',
+        scopes: 'openid',
+        redirectUri: 'http://localhost/auth/callback',
+      });
     }
     this.server = createServer((req, res) => {
       this.handle(req, res).catch((e) => {
@@ -161,13 +173,14 @@ export class RtServer {
     }
   }
 
-  private authOf(req: IncomingMessage): RequestAuth | null {
+  private async authOf(req: IncomingMessage): Promise<RequestAuth | null> {
     const bearer = String(req.headers.authorization || '');
     if (bearer.startsWith('Bearer ')) {
       const token = bearer.slice(7).trim();
       const user = this.store.userByToken(token);
       if (user) return { user, via: 'token' };
-      return null;
+      // 非 PAT：按 goah access_token 处理（插件 OIDC 统一登录直通）。
+      return await this.introspectBearer(token);
     }
     const cookie = String(req.headers.cookie || '');
     const hit = /(?:^|;\s*)rt_session=([\w]+)/.exec(cookie);
@@ -178,8 +191,23 @@ export class RtServer {
     return null;
   }
 
-  private requireAuth(req: IncomingMessage): RequestAuth {
-    const auth = this.authOf(req);
+  /** goah access_token → 身份：命中短缓存直接回，否则打 IdP userinfo 校验。 */
+  private async introspectBearer(token: string): Promise<RequestAuth | null> {
+    if (!this.discovery) return null;
+    const key = sha256Hex(token);
+    const cached = this.idpCache.get(key);
+    if (cached && cached.exp > Date.now()) return { user: cached.user, via: 'token' };
+    const identity = await introspectAccessToken(this.discovery, token);
+    if (!identity) {
+      this.idpCache.delete(key);
+      return null;
+    }
+    this.idpCache.set(key, { user: identity.name, exp: Date.now() + this.IDP_CACHE_TTL_MS });
+    return { user: identity.name, via: 'token' };
+  }
+
+  private async requireAuth(req: IncomingMessage): Promise<RequestAuth> {
+    const auth = await this.authOf(req);
     if (!auth) throw new HttpError(401, '未登录（先登录拿 session，或用接入令牌 Bearer）');
     return auth;
   }
@@ -200,16 +228,16 @@ export class RtServer {
       if (path === '/auth/callback') return await this.authCallback(req, res);
 
       // ── 静态面板 ──
-      if (req.method === 'GET' && (path === '/' || path === '/index.html')) return this.serveStatic(res, 'index.html');
-      if (req.method === 'GET' && path.startsWith('/panel/')) return this.serveStatic(res, path.slice('/panel/'.length));
+      if (req.method === 'GET' && (path === '/' || path === '/index.html')) return await this.serveStatic(res, 'index.html');
+      if (req.method === 'GET' && path.startsWith('/panel/')) return await this.serveStatic(res, path.slice('/panel/'.length));
 
       // ── API ──
       if (path === '/api/dev/login' && req.method === 'POST') return await this.devLogin(req, res);
-      if (path === '/api/whoami' && req.method === 'GET') return this.whoami(req, res);
-      if (path === '/api/logout' && req.method === 'POST') return this.logout(req, res);
-      if (path === '/api/groups' && req.method === 'GET') return this.listGroups(req, res);
+      if (path === '/api/whoami' && req.method === 'GET') return await this.whoami(req, res);
+      if (path === '/api/logout' && req.method === 'POST') return await this.logout(req, res);
+      if (path === '/api/groups' && req.method === 'GET') return await this.listGroups(req, res);
       if (path === '/api/groups' && req.method === 'POST') return await this.addGroup(req, res);
-      if (path === '/api/entries' && req.method === 'GET') return this.listEntries(req, res, url);
+      if (path === '/api/entries' && req.method === 'GET') return await this.listEntries(req, res, url);
       if (path === '/api/entries' && req.method === 'POST') return await this.addEntry(req, res);
       {
         const done = /^\/api\/entries\/(\d+)\/done$/.exec(path);
@@ -218,13 +246,13 @@ export class RtServer {
       if (path === '/api/images' && req.method === 'POST') return await this.uploadImage(req, res);
       {
         const img = /^\/images\/([\w-]+)$/.exec(path);
-        if (img && req.method === 'GET') return this.serveImage(req, res, img[1]!);
+        if (img && req.method === 'GET') return await this.serveImage(req, res, img[1]!);
       }
-      if (path === '/api/tokens' && req.method === 'GET') return this.listTokens(req, res);
+      if (path === '/api/tokens' && req.method === 'GET') return await this.listTokens(req, res);
       if (path === '/api/tokens' && req.method === 'POST') return await this.createToken(req, res);
       {
         const tk = /^\/api\/tokens\/(\d+)$/.exec(path);
-        if (tk && req.method === 'DELETE') return this.deleteToken(req, res, Number(tk[1]));
+        if (tk && req.method === 'DELETE') return await this.deleteToken(req, res, Number(tk[1]));
       }
 
       this.json(res, 404, { error: 'not_found', message: `没有这个路由: ${req.method} ${path}` });
@@ -295,8 +323,8 @@ export class RtServer {
     this.json(res, 200, { user: name });
   }
 
-  private whoami(req: IncomingMessage, res: ServerResponse): void {
-    const auth = this.authOf(req);
+  private async whoami(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const auth = await this.authOf(req);
     const data: RtWhoami = {
       mode: this.opts.authMode,
       authed: !!auth,
@@ -316,21 +344,21 @@ export class RtServer {
 
   // ── groups / entries ──
 
-  private listGroups(req: IncomingMessage, res: ServerResponse): void {
-    this.requireAuth(req);
+  private async listGroups(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    await this.requireAuth(req);
     const groups: RtGroup[] = this.store.listGroups();
     this.json(res, 200, { groups });
   }
 
   private async addGroup(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const auth = this.requireAuth(req);
+    const auth = await this.requireAuth(req);
     const body = await this.jsonBody(req);
     const group = this.store.addGroup(String(body.name || ''));
     this.json(res, 200, { group, createdBy: auth.user });
   }
 
-  private listEntries(req: IncomingMessage, res: ServerResponse, url: URL): void {
-    this.requireAuth(req);
+  private async listEntries(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    await this.requireAuth(req);
     const groupId = Number(url.searchParams.get('groupId') || 0);
     if (!groupId) throw new HttpError(400, '需要 groupId');
     const statusRaw = url.searchParams.get('status') || '';
@@ -339,7 +367,7 @@ export class RtServer {
   }
 
   private async addEntry(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const auth = this.requireAuth(req);
+    const auth = await this.requireAuth(req);
     const body = await this.jsonBody(req);
     const groupId = Number(body.groupId || 0);
     const title = String(body.title || '').trim();
@@ -360,7 +388,7 @@ export class RtServer {
   }
 
   private async doneEntry(res: ServerResponse, id: number, req: IncomingMessage): Promise<void> {
-    const auth = this.requireAuth(req);
+    const auth = await this.requireAuth(req);
     const body = await this.jsonBody(req);
     const entry = this.store.markDone(id, String(body.note || `被 ${auth.user} 领取`));
     if (!entry) throw new HttpError(404, `条目 ${id} 不存在`);
@@ -370,7 +398,7 @@ export class RtServer {
   // ── images ──
 
   private async uploadImage(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    this.requireAuth(req);
+    await this.requireAuth(req);
     const body = await this.jsonBody(req);
     const dataB64 = String(body.dataB64 || '');
     if (!dataB64) throw new HttpError(400, '需要 dataB64（图片 base64）');
@@ -386,8 +414,8 @@ export class RtServer {
     });
   }
 
-  private serveImage(req: IncomingMessage, res: ServerResponse, id: string): void {
-    this.requireAuth(req);
+  private async serveImage(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
+    await this.requireAuth(req);
     const meta = this.store.imageMeta(id);
     if (!meta) throw new HttpError(404, `图片 ${id} 不存在`);
     const file = this.store.imageFilePath(id, meta.ext);
@@ -398,14 +426,14 @@ export class RtServer {
 
   // ── tokens ──
 
-  private listTokens(req: IncomingMessage, res: ServerResponse): void {
-    const auth = this.requireAuth(req);
+  private async listTokens(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const auth = await this.requireAuth(req);
     if (auth.via !== 'session') throw new HttpError(403, '令牌管理只在面板里做（用 session 访问）');
     this.json(res, 200, { tokens: this.store.listTokens() });
   }
 
   private async createToken(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const auth = this.requireAuth(req);
+    const auth = await this.requireAuth(req);
     if (auth.via !== 'session') throw new HttpError(403, '令牌管理只在面板里做（用 session 访问）');
     const body = await this.jsonBody(req);
     const token = `rtp_${randomBytes(24).toString('hex')}`;
@@ -414,8 +442,8 @@ export class RtServer {
     this.json(res, 200, data);
   }
 
-  private deleteToken(req: IncomingMessage, res: ServerResponse, id: number): void {
-    const auth = this.requireAuth(req);
+  private async deleteToken(req: IncomingMessage, res: ServerResponse, id: number): Promise<void> {
+    const auth = await this.requireAuth(req);
     if (auth.via !== 'session') throw new HttpError(403, '令牌管理只在面板里做（用 session 访问）');
     this.store.deleteToken(id);
     this.json(res, 200, { ok: true });
