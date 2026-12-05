@@ -41,7 +41,7 @@ function requireToken(ctx: PluginContext): string {
 
 export default definePlugin({
   id: 'nx-kv-rt',
-  version: '0.3.0',
+  version: '0.4.0',
   api: '^1',
   name: '远程共享任务',
   description: '从远程共享任务列表（devctr KV）创建本地任务：远程图片自动下载并挂为附件，领取后远程条目标记 done。',
@@ -157,8 +157,9 @@ export default definePlugin({
         if (/^[^/:]+(:\d+)?(\/|$)/.test(baseUrl)) baseUrl = `http://${baseUrl}`;
         else throw new Error('服务地址要以 http(s):// 开头（例：http://47.x.x.x:8988，或直接填 localhost:8988）');
       }
-      const next = writeSettings(ctx.storage, { baseUrl: baseUrl.replace(/\/+$/, '') });
-      return { ok: true, baseUrl: effectiveBaseUrl(next) };
+      // 换远程地址时清掉登录态：旧 JWT 不能跟着去新的服务端，必须重新登录。
+      const next = writeSettings(ctx.storage, { baseUrl: baseUrl.replace(/\/+$/, ''), token: '', user: '' });
+      return { ok: true, baseUrl: effectiveBaseUrl(next), relogin: true };
     },
 
     async setGroup(ctx: PluginContext, raw: unknown) {
@@ -261,7 +262,7 @@ export default definePlugin({
       requireToken(ctx);
       const client = new RtClient(ctx.storage);
       try {
-        const ok = await client.deleteEntry(entryId);
+        const ok = await client.deleteEntry(entryId, readSettings(ctx.storage).groupId);
         if (!ok) throw new RtRemoteError(404, `远程条目 #${entryId} 不存在`);
         return { ok: true };
       } catch (e) {
@@ -277,7 +278,7 @@ export default definePlugin({
       requireToken(ctx);
       const client = new RtClient(ctx.storage);
       try {
-        const entry = await client.reopenEntry(entryId);
+        const entry = await client.reopenEntry(entryId, readSettings(ctx.storage).groupId);
         if (!entry) throw new RtRemoteError(404, `远程条目 #${entryId} 不在已完成里`);
         return { ok: true, entry };
       } catch (e) {
@@ -302,7 +303,10 @@ export default definePlugin({
           ({ fileId } = await client.uploadImage({ name, contentType, buffer, groupId }));
         } catch (e) {
           // 组权限失效（组被删 / 被移出）时回落到个人空间再试一次。
-          if (!/permission|denied|forbidden/i.test(String((e as Error)?.message || ''))) throw e;
+          const denied =
+            (e instanceof RtRemoteError && (e.status === 403 || e.status === 401)) ||
+            /permission|denied|forbidden|无权限/i.test(String((e as Error)?.message || ''));
+          if (!denied) throw e;
           ({ fileId } = await client.uploadImage({ name, contentType, buffer, groupId: 0 }));
         }
         return { ok: true, image: { id: fileId, name } };
@@ -328,15 +332,32 @@ export default definePlugin({
       }
       if (!entry) throw new RtRemoteError(404, `远程条目 #${entryId} 不存在或已被领取`);
       const images: Array<{ path: string; name: string }> = [];
-      const dir = rtDownloadDir(entry.id);
+      // 目录带组前缀：不同组的同号条目不能共用落盘目录。
+      const dir = rtDownloadDir(settings.groupId, entry.id);
       mkdirSync(dir, { recursive: true });
-      for (let i = 0; i < entry.images.length; i++) {
-        const img = entry.images[i]!;
-        const buf = await client.downloadImage(img.id);
-        const safe = img.name.replace(/[\\/:*?"<>|\r\n]/g, '_') || `img-${i + 1}.png`;
-        const path = join(dir, `${i + 1}-${safe}`);
-        writeFileSync(path, buf);
-        images.push({ path, name: img.name });
+      try {
+        for (let i = 0; i < entry.images.length; i++) {
+          const img = entry.images[i]!;
+          let buf: Buffer;
+          try {
+            buf = await client.downloadImage(img.id);
+          } catch (e) {
+            clearOn401(ctx, e);
+          }
+          const safe = img.name.replace(/[\\/:*?"<>|\r\n]/g, '_') || `img-${i + 1}.png`;
+          const path = join(dir, `${i + 1}-${safe}`);
+          writeFileSync(path, buf);
+          images.push({ path, name: img.name });
+        }
+      } catch (e) {
+        // 下载中断不留半成品目录，避免下次用同名文件误判。
+        try {
+          const { rmSync } = await import('node:fs');
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // 清理失败不影响主错误
+        }
+        throw e;
       }
       return {
         entry,
@@ -356,7 +377,7 @@ export default definePlugin({
       requireToken(ctx);
       const client = new RtClient(ctx.storage);
       try {
-        const entry = await client.markDone(entryId, note);
+        const entry = await client.markDone(entryId, note, readSettings(ctx.storage).groupId);
         if (!entry) throw new RtRemoteError(404, `远程条目 #${entryId} 不存在`);
         return { ok: true, entry };
       } catch (e) {

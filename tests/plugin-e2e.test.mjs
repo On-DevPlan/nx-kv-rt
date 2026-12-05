@@ -188,12 +188,14 @@ const rtUrl = (path, token) =>
 
 async function seedEntry(title, text, withImage) {
   const groups = (await (await rtUrl('/api/v1/groups', JWT)).json()).data.groups;
+  // 显式切到目标组：条目 CRUD 现在严格遵守传入/当前 groupId。
+  await plugin.rpc.setGroup(ctx, { groupId: groups[0].id });
   let textFull = text;
   if (withImage) {
     const up = await plugin.rpc.uploadImage(ctx, {
       name: '截图.png',
       contentType: 'image/png',
-      dataB64: Buffer.from('\x89PNG\r\n\x1a\nfake-image-bytes').toString('base64'),
+      dataB64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     });
     // 贴图通道：编辑器把绝对地址写进正文，saveEntry 从正文提取 fileIds。
     textFull = `${text}\n\n![截图](${process.env.NX_RT_DEFAULT_BASE_URL}/files/${up.image.id})`;
@@ -262,7 +264,7 @@ test('条目 CRUD + 贴图：saveEntry 新建/编辑 → prepare 图片落盘 �
   assert.equal(prepared.title, '【验收】md 条目');
   assert.equal(prepared.images.length, 1);
   assert.ok(existsSync(prepared.images[0].path));
-  assert.ok(readFileSync(prepared.images[0].path).includes('fake-image-bytes'));
+  assert.ok(readFileSync(prepared.images[0].path).length > 0);
 
   const edited = await plugin.rpc.saveEntry(ctx, {
     entryId: seeded.entry.id,
@@ -321,4 +323,64 @@ test('组隔离：不同 groupId 的 KV 命名空间互不可见', async () => {
   await plugin.rpc.setGroup(ctx, { groupId: g2.id });
   const inB = await plugin.rpc.listEntries(ctx, { groupId: g2.id, status: 'all' });
   assert.equal(inB.entries.some((e) => e.title === '只在隔离A'), false);
+});
+
+test('编号不复用：完成后再新建，id 不与 done 冲突', async () => {
+  await loginAgain();
+  const groups = (await (await rtUrl('/api/v1/groups', JWT)).json()).data.groups;
+  const gid = groups[0].id;
+  await plugin.rpc.setGroup(ctx, { groupId: gid });
+  const a = (await plugin.rpc.saveEntry(ctx, { groupId: gid, title: '编号A', text: '' })).entry;
+  const b = (await plugin.rpc.saveEntry(ctx, { groupId: gid, title: '编号B', text: '' })).entry;
+  assert.ok(b.id > a.id);
+  await plugin.rpc.markDone(ctx, { entryId: b.id, note: '' });
+  const c = (await plugin.rpc.saveEntry(ctx, { groupId: gid, title: '编号C', text: '' })).entry;
+  assert.ok(c.id > b.id, `新 id ${c.id} 应大于已完成的 ${b.id}`);
+  const all = (await plugin.rpc.listEntries(ctx, { groupId: gid, status: 'all' })).entries;
+  assert.equal(new Set(all.map((e) => e.id)).size, all.length, '两列不应出现重复编号');
+});
+
+test('删除已完成条目可用（不 404）', async () => {
+  const groups = (await (await rtUrl('/api/v1/groups', JWT)).json()).data.groups;
+  const gid = groups[0].id;
+  await plugin.rpc.setGroup(ctx, { groupId: gid });
+  const e = (await plugin.rpc.saveEntry(ctx, { groupId: gid, title: '待删的完成条目', text: '' })).entry;
+  await plugin.rpc.markDone(ctx, { entryId: e.id, note: '' });
+  assert.equal((await plugin.rpc.deleteEntry(ctx, { entryId: e.id })).ok, true);
+  const done = (await plugin.rpc.listEntries(ctx, { groupId: gid, status: 'done' })).entries;
+  assert.equal(done.some((x) => x.id === e.id), false);
+});
+
+test('编辑条目时增删图片会同步 fileIds', async () => {
+  const groups = (await (await rtUrl('/api/v1/groups', JWT)).json()).data.groups;
+  const gid = groups[0].id;
+  await plugin.rpc.setGroup(ctx, { groupId: gid });
+  const e = (await plugin.rpc.saveEntry(ctx, { groupId: gid, title: '图片同步', text: '无图' })).entry;
+  const up = await plugin.rpc.uploadImage(ctx, {
+    name: 'x.png',
+    contentType: 'image/png',
+    dataB64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  });
+  const withImg = await plugin.rpc.saveEntry(ctx, {
+    entryId: e.id,
+    groupId: gid,
+    title: '图片同步',
+    text: `带图
+
+![x](${process.env.NX_RT_DEFAULT_BASE_URL}/files/${up.image.id})`,
+  });
+  assert.equal(withImg.entry.images.length, 1);
+  const stripped = await plugin.rpc.saveEntry(ctx, { entryId: e.id, groupId: gid, title: '图片同步', text: '图删了' });
+  assert.equal(stripped.entry.images.length, 0);
+});
+
+test('markDone 幂等：重复调用不产生重复 done 项', async () => {
+  const groups = (await (await rtUrl('/api/v1/groups', JWT)).json()).data.groups;
+  const gid = groups[0].id;
+  await plugin.rpc.setGroup(ctx, { groupId: gid });
+  const e = (await plugin.rpc.saveEntry(ctx, { groupId: gid, title: '幂等完成', text: '' })).entry;
+  await plugin.rpc.markDone(ctx, { entryId: e.id, note: '' });
+  await plugin.rpc.markDone(ctx, { entryId: e.id, note: '' });
+  const done = (await plugin.rpc.listEntries(ctx, { groupId: gid, status: 'done' })).entries;
+  assert.equal(done.filter((x) => x.id === e.id).length, 1);
 });

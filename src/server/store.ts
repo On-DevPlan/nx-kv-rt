@@ -19,6 +19,15 @@ export interface RtSettings {
 
 const DEFAULTS: RtSettings = { baseUrl: '', token: '', user: '', groupId: 0 };
 
+/** 加列：只在「列已存在」时静默，其它错误必须抛出（否则版本记了但列没建）。 */
+function addColumn(db: PluginDb, name: string, decl: string): void {
+  try {
+    db.exec(`ALTER TABLE plugin_nx_kv_rt_settings ADD COLUMN ${name} ${decl}`);
+  } catch (e) {
+    if (!/duplicate column|already exists/i.test(String((e as Error)?.message || e))) throw e;
+  }
+}
+
 export function migrateStorage(db: PluginDb, fromVersion: number): number {
   if (fromVersion < 1) {
     db.exec(`
@@ -34,25 +43,13 @@ export function migrateStorage(db: PluginDb, fromVersion: number): number {
   }
   // v4：补登录者展示名列（v3 曾漏建，独立成版避免已升级的库跳过）。
   if (fromVersion < 4) {
-    try {
-      db.exec("ALTER TABLE plugin_nx_kv_rt_settings ADD COLUMN user TEXT NOT NULL DEFAULT ''");
-    } catch {
-      // 列已存在时忽略。
-    }
+    addColumn(db, 'user', "TEXT NOT NULL DEFAULT ''");
   }
   // v2/v3：登录态演进为 devctr JWT；refresh/expires 列退役（保留列体面，不再读写）。
   if (fromVersion < 3) {
-    try {
-      db.exec("ALTER TABLE plugin_nx_kv_rt_settings ADD COLUMN refresh_token TEXT NOT NULL DEFAULT ''");
-      db.exec('ALTER TABLE plugin_nx_kv_rt_settings ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0');
-    } catch {
-      // 列已存在时忽略。
-    }
-    try {
-      db.exec("ALTER TABLE plugin_nx_kv_rt_settings ADD COLUMN user TEXT NOT NULL DEFAULT ''");
-    } catch {
-      // 列已存在时忽略。
-    }
+    addColumn(db, 'refresh_token', "TEXT NOT NULL DEFAULT ''");
+    addColumn(db, 'expires_at', 'INTEGER NOT NULL DEFAULT 0');
+    addColumn(db, 'user', "TEXT NOT NULL DEFAULT ''");
   }
   return STORAGE_VERSION;
 }
@@ -72,12 +69,19 @@ export function readSettings(db: PluginDb): RtSettings {
 
 export function writeSettings(db: PluginDb, patch: Partial<RtSettings>): RtSettings {
   const next = { ...readSettings(db), ...patch };
-  db.run(
+  const changed = db.run(
     `UPDATE plugin_nx_kv_rt_settings
      SET base_url = ?, token = ?, user = ?, group_id = ?, updated_at = ?
      WHERE id = 1`,
     [next.baseUrl, next.token, next.user, next.groupId, new Date().toISOString()],
   );
+  if (!changed || !Number(changed.changes)) {
+    db.run(
+      `INSERT INTO plugin_nx_kv_rt_settings (id, base_url, token, user, group_id, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?)`,
+      [next.baseUrl, next.token, next.user, next.groupId, new Date().toISOString()],
+    );
+  }
   return next;
 }
 

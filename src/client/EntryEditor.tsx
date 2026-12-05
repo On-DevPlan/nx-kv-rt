@@ -23,7 +23,7 @@ export default function EntryEditor({
   initialText: string;
   rtBase: string;
   busy: boolean;
-  onSave: (draft: EntryDraft) => void;
+  onSave: (draft: EntryDraft) => Promise<void> | void;
   onCancel: () => void;
   uploadImage: (file: File) => Promise<string>;
 }) {
@@ -39,12 +39,18 @@ export default function EntryEditor({
     onCancel();
   }
 
+  const savingRef = useRef(false);
+
   async function save() {
+    // 防重复提交：Ctrl+Enter 连按 / 与按钮同时触发时会重复建条目。
+    if (savingRef.current || busy) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const text = getValueRef.current ? await getValueRef.current() : initialText;
       await onSave({ title: title.trim(), text });
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

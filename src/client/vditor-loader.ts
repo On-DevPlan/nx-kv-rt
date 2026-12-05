@@ -23,7 +23,11 @@ export function loadVditor(): Promise<void> {
       });
     }
     if (!(window as any).Vditor) throw new Error('vditor 未注册到 window');
-  })();
+  })().catch((e) => {
+    // 加载失败不能把 rejected promise 缓存住，否则整页生命周期内编辑器再也打不开。
+    loading = null;
+    throw e;
+  });
   return loading;
 }
 

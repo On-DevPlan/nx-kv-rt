@@ -16,6 +16,15 @@ import { effectiveBaseUrl, readSettings, type RtSettings } from './store.js';
 
 const TIMEOUT_MS = 20000;
 
+// KV 是整表读改写：同组写操作在进程内串行，避免并发覆盖（跨客户端仍无锁，见 README）。
+const writes = new Map<string, Promise<unknown>>();
+function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = writes.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  writes.set(key, next.catch(() => undefined));
+  return next;
+}
+
 export class RtRemoteError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -118,12 +127,18 @@ export class RtClient {
     } catch (e) {
       throw new RtRemoteError(0, `连不上远程服务 ${this.settings.baseUrl}: ${String((e as Error)?.message || e)}`);
     }
-    const envelope = (await res.json().catch(() => ({}))) as { code?: number; message?: string; data?: unknown };
-    const code = envelope.code ?? res.status;
-    if (code !== 0) {
-      throw new RtRemoteError(code === 401 || res.status === 401 ? 401 : code, String(envelope.message || `后端 code=${code}`));
+    const envelope = (await res.json().catch(() => null)) as { code?: number; message?: string; data?: unknown } | null;
+    // devctr 可能对某些接口回 2xx 空 body（如 DELETE）：这是成功，不是错误。
+    if (res.ok && (!envelope || envelope.code === undefined)) {
+      return (envelope && (envelope.data ?? null)) as T;
     }
-    return (envelope.data ?? null) as T;
+    const code = envelope?.code ?? res.status;
+    if (code !== 0) {
+      // 鉴权类：HTTP 401 或业务码（含 xxx01 这类子码）
+      const isAuth = res.status === 401 || code === 401 || code === 403 || /unauthor/i.test(String(envelope?.message || ''));
+      throw new RtRemoteError(isAuth ? 401 : code, String(envelope?.message || `后端 code=${code}`));
+    }
+    return (envelope?.data ?? null) as T;
   }
 
   // ─── 身份 ─────────────────────────────────────────────────────────
@@ -172,14 +187,20 @@ export class RtClient {
   // ─── todo KV 数据层（共享条目，主题固定「共享任务」）──────────────
 
   /** 当前工作空间 = devctr 组的 KV 命名空间（groupId 维度，组间互不可见）。 */
-  private get scopeQuery(): string {
-    return this.settings.groupId ? `?groupId=${this.settings.groupId}` : '';
+  private scopeQueryOf(groupId?: number): string {
+    const gid = groupId ?? this.settings.groupId;
+    return gid ? `?groupId=${gid}` : '';
   }
 
-  private async kvGet(key: string): Promise<unknown | null> {
+  /** 组内写操作串行化：KV 是整表读改写，并发会互相覆盖。 */
+  private lockOf(groupId?: number): string {
+    return `${this.settings.baseUrl}|${groupId ?? this.settings.groupId}`;
+  }
+
+  private async kvGet(key: string, groupId?: number): Promise<unknown | null> {
     let d: { value?: string } | null;
     try {
-      d = await this.call<{ value?: string } | null>(`/api/v1/kv/${encodeURIComponent(key)}${this.scopeQuery}`);
+      d = await this.call<{ value?: string } | null>(`/api/v1/kv/${encodeURIComponent(key)}${this.scopeQueryOf(groupId)}`);
     } catch (e) {
       // 组内首次使用：devctr 对不存在的 key 回业务错误，语义上就是「空清单」。
       if (e instanceof RtRemoteError && /not\s*found|不存在/i.test(e.message)) return null;
@@ -193,31 +214,36 @@ export class RtClient {
     }
   }
 
-  private kvSet(key: string, value: unknown): Promise<void> {
+  private kvSet(key: string, value: unknown, groupId?: number): Promise<void> {
+    const gid = groupId ?? this.settings.groupId;
     return this.call<{ message?: string }>('/api/v1/kv', {
-      json: { key, value: JSON.stringify(value), ...(this.settings.groupId ? { groupId: this.settings.groupId } : {}) },
+      json: { key, value: JSON.stringify(value), ...(gid ? { groupId: gid } : {}) },
     }).then(() => undefined);
   }
 
-  private async listRaw(key: string): Promise<any[]> {
-    const v = await this.kvGet(key);
+  private async listRaw(key: string, groupId?: number): Promise<any[]> {
+    const v = await this.kvGet(key, groupId);
     return Array.isArray(v) ? (v as any[]) : [];
   }
 
   /** 共享条目：todo:open / todo:done 里 topic=「共享任务」的那部分。 */
-  async entries(groupId: number, status?: 'open' | 'done'): Promise<RtEntry[]> {
-    void groupId;
-    const [open, done] = await Promise.all([this.listRaw('todo:open'), this.listRaw('todo:done')]);
+  async entries(groupId?: number, status?: 'open' | 'done'): Promise<RtEntry[]> {
+    const [open, done] = await Promise.all([
+      this.listRaw('todo:open', groupId),
+      this.listRaw('todo:done', groupId),
+    ]);
     const pick = (list: any[], st: 'open' | 'done') =>
-      list
-        .filter((t) => String(t.topic || '') === '共享任务')
-        .map((t) => this.toEntry(t, st));
-    if (status === 'open') return pick(open, 'open');
-    if (status === 'done') return pick(done, 'done');
-    return [...pick(open, 'open'), ...pick(done, 'done')];
+      list.filter((t) => String(t.topic || '') === '共享任务').map((t) => this.toEntry(t, st));
+    const doneList = pick(done, 'done');
+    const doneIds = new Set(doneList.map((e) => e.id));
+    // 写中断可能让同一条目同时出现在两列：以 done 为准去重。
+    const openList = pick(open, 'open').filter((e) => !doneIds.has(e.id));
+    if (status === 'open') return openList;
+    if (status === 'done') return doneList;
+    return [...openList, ...doneList];
   }
 
-  /** 新建：todo:open 追加（id 扫 open+freeze；共享主题缺省补进 todo:topics）。 */
+  /** 新建：todo:open 追加（id 扫 open+done+freeze，避免复用已完成条目的编号）。 */
   async addEntry(input: {
     groupId: number;
     title: string;
@@ -225,48 +251,58 @@ export class RtClient {
     createdBy: string;
     fileIds?: string[];
   }): Promise<RtEntry> {
-    void input.groupId;
-    const open = await this.listRaw('todo:open');
-    const freeze = await this.listRaw('todo:freeze');
-    const maxId = Math.max(0, ...[...open, ...freeze].map((t) => Number(t.id) || 0));
-    const body = input.text || input.title;
-    const task = {
-      id: maxId + 1,
-      topic: '共享任务',
-      // 兼容旧客户端（它们只认 text）；我们自己的列表用 title/body 富字段。
-      text: `【${input.title}】${body ? '\n\n' + body : ''}`,
-      title: input.title,
-      // 富字段：列表/编辑器优先用它，text 只留给旧客户端兜底。
-      body: input.text,
-      createdAt: dartNow(),
-      doneAt: '',
-      note: '',
-      frozenAt: '',
-      createdBy: input.createdBy,
-      fileIds: input.fileIds || [],
-    };
-    await this.kvSet('todo:open', [...open, task]);
-    // 契约：主数据成功后才补 topics（失败只影响候选展示，条目本身不丢）。
-    try {
-      const topics = await this.listRaw('todo:topics');
-      if (!topics.map((t) => String(t.name ?? t)).includes('共享任务')) {
-        await this.kvSet('todo:topics', [...topics, '共享任务']);
+    return withLock(this.lockOf(input.groupId), async () => {
+      const [open, done, freeze] = await Promise.all([
+        this.listRaw('todo:open', input.groupId),
+        this.listRaw('todo:done', input.groupId),
+        this.listRaw('todo:freeze', input.groupId),
+      ]);
+      const maxId = Math.max(0, ...[...open, ...done, ...freeze].map((t) => Number(t.id) || 0));
+      const task = {
+        id: maxId + 1,
+        topic: '共享任务',
+        // 兼容旧客户端（它们只认 text）；我们自己的列表用 title/body 富字段。
+        text: `【${input.title}】${input.text ? '\n\n' + input.text : ''}`,
+        title: input.title,
+        body: input.text,
+        createdAt: dartNow(),
+        doneAt: '',
+        note: '',
+        frozenAt: '',
+        createdBy: input.createdBy,
+        fileIds: input.fileIds || [],
+      };
+      await this.kvSet('todo:open', [...open, task], input.groupId);
+      // 契约：主数据成功后才补 topics（失败只影响候选展示，条目本身不丢）。
+      try {
+        const topics = await this.listRaw('todo:topics', input.groupId);
+        if (!topics.map((t) => String(t.name ?? t)).includes('共享任务')) {
+          await this.kvSet('todo:topics', [...topics, '共享任务'], input.groupId);
+        }
+      } catch {
+        // topics 写失败不回滚主数据
       }
-    } catch {
-      // topics 写失败不回滚主数据
-    }
-    return this.toEntry(task, 'open');
+      return this.toEntry(task, 'open');
+    });
   }
 
-  /** 编辑：只改 open 里 ours 的 title/body/text。 */
-  saveEntry(input: { entryId?: number; groupId: number; title: string; text: string; createdBy?: string }): Promise<RtEntry> {
+  /** 编辑：只改 open 里 ours 的 title/body/text/fileIds。 */
+  saveEntry(input: {
+    entryId?: number;
+    groupId: number;
+    title: string;
+    text: string;
+    createdBy?: string;
+  }): Promise<RtEntry> {
     // 条目引用的图片 = 正文里 /files/<id> 的出现（贴图通道写入的绝对地址）。
     const fileIds = Array.from(input.text.matchAll(/\/files\/([\w.-]+)/g)).map((m) => m[1]!);
     if (input.entryId) {
-      return this.updateEntry(input.entryId, { title: input.title, text: input.text, fileIds }).then((r) => {
-        if (!r) throw new RtRemoteError(404, `远程条目 #${input.entryId} 不存在`);
-        return r;
-      });
+      return this.updateEntry(input.entryId, { title: input.title, text: input.text, fileIds }, input.groupId).then(
+        (r) => {
+          if (!r) throw new RtRemoteError(404, `远程条目 #${input.entryId} 不存在`);
+          return r;
+        },
+      );
     }
     return this.addEntry({
       groupId: input.groupId,
@@ -277,66 +313,97 @@ export class RtClient {
     });
   }
 
-  async deleteEntry(id: number): Promise<boolean> {
-    return this.removeEntry(id);
+  async deleteEntry(id: number, groupId?: number): Promise<boolean> {
+    return this.removeEntry(id, groupId);
   }
 
-  async updateEntry(id: number, patch: { title?: string; text?: string; fileIds?: string[] }): Promise<RtEntry | null> {
-    const open = await this.listRaw('todo:open');
-    const idx = open.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
-    if (idx < 0) return null;
-    const cur = open[idx]!;
-    const title = patch.title !== undefined ? String(patch.title).trim() : String(cur.title ?? cur.text ?? '');
-    const body = patch.text !== undefined ? String(patch.text) : String(cur.body ?? '');
-    if (!title) throw new RtRemoteError(400, '标题不能为空');
-    open[idx] = { ...cur, title, body, text: `【${title}】${body ? '\n\n' + body : ''}` };
-    await this.kvSet('todo:open', open);
-    return this.toEntry(open[idx], 'open');
+  async updateEntry(
+    id: number,
+    patch: { title?: string; text?: string; fileIds?: string[] },
+    groupId?: number,
+  ): Promise<RtEntry | null> {
+    return withLock(this.lockOf(groupId), async () => {
+      const open = await this.listRaw('todo:open', groupId);
+      const idx = open.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+      if (idx < 0) return null;
+      const cur = open[idx]!;
+      const title = patch.title !== undefined ? String(patch.title).trim() : String(cur.title ?? cur.text ?? '');
+      const body = patch.text !== undefined ? String(patch.text) : String(cur.body ?? '');
+      if (!title) throw new RtRemoteError(400, '标题不能为空');
+      open[idx] = {
+        ...cur,
+        title,
+        body,
+        text: `【${title}】${body ? '\n\n' + body : ''}`,
+        // 编辑时增删图片要同步附件清单，否则缩略图/领取附件会错。
+        fileIds: patch.fileIds ?? cur.fileIds ?? [],
+      };
+      await this.kvSet('todo:open', open, groupId);
+      return this.toEntry(open[idx], 'open');
+    });
   }
 
-  /** 删除：从 todo:open 移除。 */
-  async removeEntry(id: number): Promise<boolean> {
-    const open = await this.listRaw('todo:open');
-    const idx = open.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
-    if (idx < 0) return false;
-    open.splice(idx, 1);
-    await this.kvSet('todo:open', open);
-    return true;
+  /** 删除：open 或 done 里按 id + 主题删除。 */
+  async removeEntry(id: number, groupId?: number): Promise<boolean> {
+    return withLock(this.lockOf(groupId), async () => {
+      for (const bucket of ['todo:open', 'todo:done'] as const) {
+        const list = await this.listRaw(bucket, groupId);
+        const idx = list.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+        if (idx < 0) continue;
+        list.splice(idx, 1);
+        await this.kvSet(bucket, list, groupId);
+        return true;
+      }
+      return false;
+    });
   }
 
-  /** 领取回填：open → done（doneAt + note 写明被哪个队列领走）。 */
-  async markDone(id: number, note: string): Promise<RtEntry | null> {
-    const open = await this.listRaw('todo:open');
-    const idx = open.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
-    if (idx < 0) return null;
-    const task = open.splice(idx, 1)[0]!;
-    const done = await this.listRaw('todo:done');
-    const moved = { ...task, status: 'done', doneAt: rfcNow(), note: String(note || '') };
-    // 顺序：先写 done 再删 open。反过来一旦第二步失败，条目会在两处都消失；
-    // 这样最坏是短暂重复（两列都可见，可手动清理），不会丢数据。
-    await this.kvSet('todo:done', [...done, moved]);
-    await this.kvSet('todo:open', open);
-    return this.toEntry(moved, 'done');
+  /** 领取回填：open → done。幂等：已 done 时只清 open，不重复追加。 */
+  async markDone(id: number, note: string, groupId?: number): Promise<RtEntry | null> {
+    return withLock(this.lockOf(groupId), async () => {
+      const done = await this.listRaw('todo:done', groupId);
+      const already = done.find((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+      const open = await this.listRaw('todo:open', groupId);
+      const idx = open.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+      if (idx < 0) {
+        if (already) return this.toEntry(already, 'done');
+        return null;
+      }
+      const task = open.splice(idx, 1)[0]!;
+      const moved = already ?? { ...task, status: 'done', doneAt: rfcNow(), note: String(note || '') };
+      // 先写 done 再删 open：最坏短暂重复（读时按 id 去重），不会两头都丢。
+      if (!already) await this.kvSet('todo:done', [...done, moved], groupId);
+      await this.kvSet('todo:open', open, groupId);
+      return this.toEntry(moved, 'done');
+    });
   }
 
-  /** 看板拖回：done → open（清 doneAt/note，条目回到未领取）。 */
-  async reopenEntry(id: number): Promise<RtEntry | null> {
-    const done = await this.listRaw('todo:done');
-    const idx = done.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
-    if (idx < 0) return null;
-    const task = done.splice(idx, 1)[0]!;
-    const open = await this.listRaw('todo:open');
-    const moved = { ...task, status: 'open', doneAt: '', note: '' };
-    // 同理：先写回 open，再从 done 摘掉；最坏是重复，不会丢。
-    await this.kvSet('todo:open', [...open, moved]);
-    await this.kvSet('todo:done', done);
-    return this.toEntry(moved, 'open');
+  /** 看板拖回：done → open。幂等：open 里已有则只清 done。 */
+  async reopenEntry(id: number, groupId?: number): Promise<RtEntry | null> {
+    return withLock(this.lockOf(groupId), async () => {
+      const open = await this.listRaw('todo:open', groupId);
+      const alreadyOpen = open.find((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+      const done = await this.listRaw('todo:done', groupId);
+      const idx = done.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+      if (idx < 0) {
+        if (alreadyOpen) return this.toEntry(alreadyOpen, 'open');
+        return null;
+      }
+      const task = done.splice(idx, 1)[0]!;
+      const moved = alreadyOpen ?? { ...task, status: 'open', doneAt: '', note: '' };
+      if (!alreadyOpen) await this.kvSet('todo:open', [...open, moved], groupId);
+      await this.kvSet('todo:done', done, groupId);
+      return this.toEntry(moved, 'open');
+    });
   }
 
   private toEntry(t: any, status: 'open' | 'done'): RtEntry {
-    const fileIds: string[] = Array.isArray(t.fileIds) ? t.fileIds.map((f: any) => String(f)) : [];
-    // 图片显示名：优先取正文里 `![alt](/files/<id>)` 的 alt，其次给个短名。
-    const body = String(t.body || t.text || '');
+    const body = t.body !== undefined && t.body !== null ? String(t.body) : String(t.text || '');
+    // 图片清单：优先用 fileIds；旧客户端只在正文嵌 /files/<id> 时从正文兜底提取。
+    const bodyIds = Array.from(body.matchAll(/\/files\/([\w.-]+)/g)).map((m) => m[1]!);
+    const fileIds: string[] = Array.isArray(t.fileIds) && t.fileIds.length
+      ? t.fileIds.map((f: any) => String(f))
+      : Array.from(new Set(bodyIds));
     const altMap = new Map<string, string>();
     for (const m of body.matchAll(/!\[([^\]]*)\]\(([^)]+)\)/g)) {
       const hit = /\/files\/([^)\s]+)/.exec(m[2] || '');
@@ -347,8 +414,9 @@ export class RtClient {
       id: Number(t.id),
       groupId: 0,
       topic: String(t.topic || '共享任务'),
-      title: String(t.title || t.text || ''),
-      text: String(t.body || t.text || ''),
+      // 旧数据没有 title/body：title 取 text 首行并剥掉 `【...】` 前缀，避免正文重复标题。
+      title: String(t.title || stripBracketPrefix(String(t.text || '').split('\n')[0] || '')),
+      text: body,
       status,
       createdBy: String(t.createdBy || ''),
       createdAt: String(t.createdAt || ''),
@@ -388,6 +456,11 @@ export class RtClient {
   }
 }
 
+function stripBracketPrefix(s: string): string {
+  const m = /^【[^】]*】\s*(.*)$/.exec(s);
+  return (m && m[1] ? m[1] : s).trim() || s.trim();
+}
+
 /** 完成时间统一按本地时区展示（历史上可能有 ISO/UTC 两种写法）。 */
 function localTime(v: unknown): string {
   const s = String(v || '');
@@ -413,8 +486,8 @@ function rfcNow(d = new Date()): string {
   return d.toISOString();
 }
 
-/** 图片落本地的目录：nx-kv 附件仓旁留 rt 子目录（localtask attach --path 从这里取）。 */
-export function rtDownloadDir(entryId: number): string {
+/** 图片落本地的暂存目录：按「组 / 条目」分，避免不同组的同号条目互相覆盖。 */
+export function rtDownloadDir(groupId: number, entryId: number): string {
   const home = process.env.NX_KV_HOME || join(homedir(), '.nx-kv');
-  return join(home, 'attachments', 'rt', String(entryId));
+  return join(home, 'attachments', 'rt', `g${groupId || 0}`, String(entryId));
 }
