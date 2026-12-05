@@ -87,8 +87,12 @@ export default definePlugin({
         const [who, groups] = await Promise.all([client.whoami(), client.groups()]);
         // 登录者展示名随 status 回填（旧版本登录态可能没有这一列）。
         if (who.user && who.user !== settings.user) writeSettings(ctx.storage, { user: who.user });
+        // 记住的组可能已被删除 / 失去权限 → 回落到第一个可用组，避免后续全部 permission denied。
+        const validGroupId = groups.some((g) => g.id === settings.groupId) ? settings.groupId : groups[0]?.id || 0;
+        if (validGroupId !== settings.groupId) writeSettings(ctx.storage, { groupId: validGroupId });
         return {
           ...base,
+          groupId: validGroupId,
           configured: true,
           authed: who.authed,
           mode: who.mode,
@@ -292,12 +296,15 @@ export default definePlugin({
       const client = new RtClient(ctx.storage);
       try {
         const buffer = Buffer.from(dataB64.replace(/^data:[^,]*,/, ''), 'base64');
-        const { fileId } = await client.uploadImage({
-          name,
-          contentType,
-          buffer,
-          groupId: readSettings(ctx.storage).groupId,
-        });
+        const groupId = readSettings(ctx.storage).groupId;
+        let fileId = '';
+        try {
+          ({ fileId } = await client.uploadImage({ name, contentType, buffer, groupId }));
+        } catch (e) {
+          // 组权限失效（组被删 / 被移出）时回落到个人空间再试一次。
+          if (!/permission|denied|forbidden/i.test(String((e as Error)?.message || ''))) throw e;
+          ({ fileId } = await client.uploadImage({ name, contentType, buffer, groupId: 0 }));
+        }
         return { ok: true, image: { id: fileId, name } };
       } catch (e) {
         clearOn401(ctx, e);
