@@ -84,7 +84,7 @@ export default function Board({
   entries: RtEntry[];
   rtBase: string;
   importing: number;
-  onPreview: (src: string, alt: string) => void;
+  onPreview: (images: Array<{ src: string; alt: string }>, index: number) => void;
   onEdit: (entry: RtEntry) => void;
   onDelete: (entry: RtEntry) => void;
   onImport: (entry: RtEntry) => void;

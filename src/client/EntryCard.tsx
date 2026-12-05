@@ -15,7 +15,7 @@ export default function EntryCard({
   entry: RtEntry;
   rtBase: string;
   importing: boolean;
-  onPreview: (src: string, alt: string) => void;
+  onPreview: (images: Array<{ src: string; alt: string }>, index: number) => void;
   onEdit: () => void;
   onDelete: () => void;
   onImport: () => void;
@@ -44,17 +44,32 @@ export default function EntryCard({
       ) : null}
       {entry.status === 'open' && images.length ? (
         <div className="rt-card2-imgs">
-          {images.map((img, i) => (
+          {images.slice(0, 3).map((img, i) => (
             <button
               key={img.id}
               type="button"
               className="rt-thumb"
               title={`预览 ${img.name}`}
-              onClick={() => onPreview(img.src, img.name || `图片 ${i + 1}`)}
+              onClick={() =>
+                onPreview(
+                  images.map((x) => ({ src: x.src, alt: x.name || '图片' })),
+                  i,
+                )
+              }
             >
               <img src={img.src} alt={img.name} loading="lazy" />
             </button>
           ))}
+          {images.length > 3 ? (
+            <button
+              type="button"
+              className="rt-thumb rt-thumb-more"
+              title={`还有 ${images.length - 3} 张`}
+              onClick={() => onPreview(images.map((x) => ({ src: x.src, alt: x.name || '图片' })), 3)}
+            >
+              +{images.length - 3}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {entry.status === 'done' ? (

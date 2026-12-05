@@ -40,7 +40,7 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
   const [importing, setImporting] = useState(0);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorBusy, setEditorBusy] = useState(false);
-  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{ images: Array<{ src: string; alt: string }>; index: number } | null>(null);
   const [q, setQ] = useState('');
   const [groupMode, setGroupMode] = useState<'' | 'create' | 'rename' | 'menu'>('');
   const [groupInput, setGroupInput] = useState('');
@@ -380,7 +380,7 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
                   entries={filtered}
                 rtBase={status.baseUrl}
                 importing={importing}
-                onPreview={(src, alt) => setLightbox({ src, alt })}
+                onPreview={(images, index) => setLightbox({ images, index })}
                 onEdit={(e) => setEditor({ mode: 'edit', entry: e })}
                 onDelete={(e) => void deleteEntry(e)}
                 onImport={(e) => void importOne(e)}
@@ -393,7 +393,14 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
         </>
       )}
 
-      {lightbox ? <Lightbox src={lightbox.src} alt={lightbox.alt} onClose={() => setLightbox(null)} /> : null}
+      {lightbox ? (
+        <Lightbox
+          images={lightbox.images}
+          index={lightbox.index}
+          onIndex={(i) => setLightbox({ ...lightbox, index: i })}
+          onClose={() => setLightbox(null)}
+        />
+      ) : null}
 
       {editor ? (
         <EntryEditor

@@ -31,6 +31,14 @@ export default function EntryEditor({
   const [saving, setSaving] = useState(false);
   const getValueRef = useRef<(() => Promise<string>) | null>(null);
 
+  /** 关闭前确认：标题或正文有改动才提示。 */
+  async function cancel() {
+    const text = getValueRef.current ? await getValueRef.current() : initialText;
+    const dirty = title.trim() !== initialTitle.trim() || text !== initialText;
+    if (dirty && !window.confirm('改动还没保存，确定关闭？')) return;
+    onCancel();
+  }
+
   async function save() {
     setSaving(true);
     try {
@@ -47,6 +55,7 @@ export default function EntryEditor({
         e.preventDefault();
         void save();
       }
+      if (e.key === 'Escape') void cancel();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -62,9 +71,10 @@ export default function EntryEditor({
             type="text"
             value={title}
             placeholder="标题（必填）"
+            autoFocus
             onChange={(e) => setTitle(e.target.value)}
           />
-          <button className="rt-btn rt-btn-small" onClick={onCancel}>取消</button>
+          <button className="rt-btn rt-btn-small" onClick={() => void cancel()}>取消</button>
           <button
             className="rt-btn rt-btn-primary rt-btn-small"
             disabled={busy || saving || !title.trim()}
