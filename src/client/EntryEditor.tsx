@@ -44,32 +44,32 @@ export default function EntryEditor({
   return (
     <div className="rt-modal-mask">
       <div className="rt-modal">
-        <div className="rt-card-head">
-          <span className="rt-card-title">{mode === 'create' ? '共享一条任务' : '编辑远程条目'}</span>
-          <span style={{ flex: 1 }} />
-          <button className="rt-btn rt-btn-small" onClick={onCancel}>关闭</button>
-        </div>
-        <label className="rt-field" style={{ marginTop: 8 }}>
-          <span>标题（必填）</span>
-          <input className="rt-input" type="text" value={title} onChange={(e) => setTitle(e.target.value)} />
-        </label>
-        <div className="rt-field">
-          <span>正文（markdown · 即时渲染 · 直接贴图自动上传）</span>
-          <VditorEditor
-            initialValue={initialText}
-            uploadImage={uploadImage}
-            height={300}
-            onReady={(getValue) => {
-              getValueRef.current = getValue;
-            }}
-          />
-        </div>
         <div className="rt-row">
-          <button className="rt-btn rt-btn-primary" disabled={busy || saving || !title.trim()} onClick={() => void save()}>
+          <input
+            className="rt-input"
+            style={{ flex: 1, fontWeight: 600 }}
+            type="text"
+            value={title}
+            placeholder="标题（必填）"
+            onChange={(e) => setTitle(e.target.value)}
+          />
+          <button className="rt-btn rt-btn-small" onClick={onCancel}>取消</button>
+          <button
+            className="rt-btn rt-btn-primary rt-btn-small"
+            disabled={busy || saving || !title.trim()}
+            onClick={() => void save()}
+          >
             {busy || saving ? '保存中…' : mode === 'create' ? '共享' : '保存'}
           </button>
-          <button className="rt-btn" onClick={onCancel}>取消</button>
         </div>
+        <VditorEditor
+          initialValue={initialText}
+          uploadImage={uploadImage}
+          height={300}
+          onReady={(getValue) => {
+            getValueRef.current = getValue;
+          }}
+        />
       </div>
     </div>
   );

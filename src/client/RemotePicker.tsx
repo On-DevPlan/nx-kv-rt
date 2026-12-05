@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
 import type { RtEntry, RtGroup } from '../shared/types.js';
 import { importRemoteEntry } from './import-flow.js';
+import { renderMd } from './md.js';
 import LoginCard from './LoginCard.js';
 
 interface Status {
@@ -97,25 +98,19 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
 
   return (
     <div className="rt-page">
-      <div className="rt-head">
-        <div className="rt-head-main">
-          <span className="rt-title">远程共享任务</span>
-          <span className="rt-sub">
-            {status.baseUrl} · 主题「共享任务」{status.user ? ` · ${status.user}` : ''}
-          </span>
-        </div>
-        <div className="rt-head-actions">
-          <select
-            className="rt-select"
-            value={status.groupId}
-            onChange={(e) => void switchGroup(Number(e.target.value))}
-          >
-            {groupOptions.map((g) => (
-              <option key={g.id} value={g.id}>{g.name}</option>
-            ))}
-          </select>
-          <button className="rt-btn" onClick={() => void refresh()}>刷新</button>
-        </div>
+      <div className="rt-row rt-head-line">
+        <select
+          className="rt-select"
+          value={status.groupId}
+          onChange={(e) => void switchGroup(Number(e.target.value))}
+        >
+          {groupOptions.map((g) => (
+            <option key={g.id} value={g.id}>{g.name}</option>
+          ))}
+        </select>
+        <span className="rt-meta">主题「共享任务」· {status.user || '未登录'} · {status.baseUrl}</span>
+        <span style={{ flex: 1 }} />
+        <button className="rt-btn rt-btn-mini" onClick={() => void refresh()}>刷新</button>
       </div>
 
       {err ? <div className="rt-error">{err}</div> : null}
@@ -147,7 +142,7 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
               <div className="rt-meta">
                 {e.createdBy} · {e.createdAt.slice(0, 16).replace('T', ' ')} · 图片 {e.images.length} 张将自动挂为附件，领取后远程标记 done
               </div>
-              {e.text ? <div className="rt-text">{e.text}</div> : null}
+              {e.text ? <div className="rt-md-preview rt-text" dangerouslySetInnerHTML={{ __html: renderMd(e.text, status.baseUrl) }} /> : null}
             </div>
           ))}
         </div>

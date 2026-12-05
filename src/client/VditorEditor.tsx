@@ -31,9 +31,10 @@ export default function VditorEditor({
       instance = new Vditor(ref.current, {
         mode: 'ir',
         height,
-        cache: false,
+        cache: { enable: false },
         value: initialValue || '',
         placeholder: '直接写 markdown；贴图自动上传为附件',
+        toolbar: [],
         // 上传走插件自己的通道（rpc → rt /api/images），不依赖 vditor 内置的表单上传。
         upload: {
           url: '/noop',

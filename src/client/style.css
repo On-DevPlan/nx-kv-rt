@@ -94,3 +94,28 @@
 .rt-md-preview th, .rt-md-preview td { border: 1px solid var(--line, #e4e2dc); padding: 4px 8px; }
 .rt-vditor { border: 1px solid var(--line, #e4e2dc); border-radius: 8px; }
 .rt-vditor .vditor { border-color: transparent; }
+
+/* 密度改造：卡片更薄、间距更小、一行头部 */
+.rt-page { gap: 8px; }
+.rt-card { padding: 10px 12px; border-radius: 10px; }
+.rt-entry { padding: 8px 0; }
+.rt-head-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rt-sep { width: 1px; height: 16px; background: var(--line, #e4e2dc); margin: 0 2px; }
+.rt-btn-mini { padding: 1px 8px; font-size: 11.5px; border-radius: 6px; }
+.rt-flash { transition: opacity 0.4s 3.2s; }
+.rt-flash { animation: rt-flash-out 4s forwards; }
+@keyframes rt-flash-out { 0%,70% { opacity: 1; } 100% { opacity: 0.25; } }
+
+/* vditor 现代文档观感：去工具栏残边、排版向 Notion/飞书看齐 */
+.rt-vditor .vditor { border: 0; }
+.rt-vditor .vditor-toolbar { display: none !important; }
+.rt-vditor .vditor-reset {
+  font-size: 14px; line-height: 1.75; padding: 10px 12px; color: var(--ink, #222);
+}
+.rt-vditor .vditor-reset h1 { font-size: 1.45em; margin: 0.6em 0 0.3em; padding-bottom: 4px; border-bottom: 1px solid var(--line, #e4e2dc); }
+.rt-vditor .vditor-reset h2 { font-size: 1.25em; margin: 0.6em 0 0.3em; }
+.rt-vditor .vditor-reset h3 { font-size: 1.1em; }
+.rt-vditor .vditor-reset p { margin: 0.4em 0; }
+.rt-vditor .vditor-reset img { max-width: 100%; border-radius: 8px; }
+.rt-vditor .vditor-reset pre { background: var(--soft, #f1f0ec); border-radius: 8px; }
+.rt-vditor .vditor-ir .vditor-reset::-webkit-scrollbar { width: 8px; }
