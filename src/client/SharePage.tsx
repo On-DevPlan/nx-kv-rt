@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
 import type { RtEntry, RtGroup } from '../shared/types.js';
 import { importRemoteEntry } from './import-flow.js';
+import { startOidcLogin } from './auth.js';
 import EntryEditor from './EntryEditor.js';
 import { renderMd } from './md.js';
 
@@ -40,6 +41,7 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
   const [groupMode, setGroupMode] = useState<'' | 'create' | 'rename'>('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
 
   const loadEntries = useCallback(async (groupId: number, which: 'open' | 'done') => {
     setEntries([]);
@@ -223,8 +225,20 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
       {!status?.authed ? (
         <div className="rt-card">
           <div className="rt-row">
-            <button className="rt-btn rt-btn-primary rt-btn-small" onClick={() => api.navigate('#/plugin/nx-kv-rt/share')}>
-              OIDC 统一登录
+            <button
+              className="rt-btn rt-btn-primary rt-btn-small"
+              disabled={loginBusy}
+              onClick={() => {
+                setLoginBusy(true);
+                setErr('');
+                startOidcLogin(api)
+                  .catch((e) => {
+                    setErr(String((e as Error)?.message || e));
+                    setLoginBusy(false);
+                  });
+              }}
+            >
+              {loginBusy ? '正在跳转登录平台…' : 'OIDC 统一登录'}
             </button>
             <span className="rt-meta">
               跳转统一登录平台（goah）授权后即可使用；远程服务 {status?.baseUrl || '—'}
