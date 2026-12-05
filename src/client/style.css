@@ -114,7 +114,7 @@
 
 /* ── 看板 ─────────────────────────────────────────── */
 .rt-board-wrap { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px 24px; }
-.rt-board { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.rt-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; align-items: start; }
 @media (max-width: 760px) { .rt-board { grid-template-columns: 1fr; } }
 
 .rt-col {
