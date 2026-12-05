@@ -4,7 +4,7 @@ import type { PluginDb } from 'nx-kv/plugin-sdk';
 export function defaultBaseUrl(): string {
   return process.env.NX_RT_DEFAULT_BASE_URL || 'http://47.110.80.47:8988';
 }
-export const STORAGE_VERSION = 3;
+export const STORAGE_VERSION = 4;
 
 export interface RtSettings {
   /** 远程服务地址；留空 = 用写死的默认地址（devctr KV）。 */
@@ -31,6 +31,14 @@ export function migrateStorage(db: PluginDb, fromVersion: number): number {
       )
     `);
     db.exec("INSERT OR IGNORE INTO plugin_nx_kv_rt_settings (id, updated_at) VALUES (1, '')");
+  }
+  // v4：补登录者展示名列（v3 曾漏建，独立成版避免已升级的库跳过）。
+  if (fromVersion < 4) {
+    try {
+      db.exec("ALTER TABLE plugin_nx_kv_rt_settings ADD COLUMN user TEXT NOT NULL DEFAULT ''");
+    } catch {
+      // 列已存在时忽略。
+    }
   }
   // v2/v3：登录态演进为 devctr JWT；refresh/expires 列退役（保留列体面，不再读写）。
   if (fromVersion < 3) {

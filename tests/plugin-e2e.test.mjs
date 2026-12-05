@@ -192,7 +192,7 @@ async function seedEntry(title, text, withImage) {
 }
 
 test('未登录：status 未认证，调受保护接口一律 401 语义', async () => {
-  assert.equal(migrateStorage(db, 0), 3);
+  assert.equal(migrateStorage(db, 0), 4);
   const st = await plugin.rpc.status(ctx);
   assert.equal(st.authed, false);
   assert.equal(st.baseUrl, backendBase);

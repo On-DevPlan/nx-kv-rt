@@ -53,6 +53,36 @@ export default function VditorEditor({
         },
         after: () => {
           if (!dead) readyRef.current?.(() => instance.getValue());
+          // 工具栏已隐藏：接管「粘贴/拖入图片」，上传后即时插入并预览。
+          const el = ref.current;
+          if (!el) return;
+          const insertFiles = async (files: File[]) => {
+            for (const f of files) {
+              if (!f.type.startsWith('image/')) continue;
+              try {
+                const url = await uploadRef.current(f);
+                instance.insertValue(`\n![${f.name}](${url})\n`);
+              } catch (e) {
+                console.warn('[nx-kv-rt] 贴图失败:', (e as Error)?.message || e);
+              }
+            }
+          };
+          const onPaste = (e: ClipboardEvent) => {
+            const files = Array.from(e.clipboardData?.files || []);
+            if (!files.some((f) => f.type.startsWith('image/'))) return;
+            e.preventDefault();
+            e.stopPropagation();
+            void insertFiles(files);
+          };
+          const onDrop = (e: DragEvent) => {
+            const files = Array.from(e.dataTransfer?.files || []);
+            if (!files.some((f) => f.type.startsWith('image/'))) return;
+            e.preventDefault();
+            e.stopPropagation();
+            void insertFiles(files);
+          };
+          el.addEventListener('paste', onPaste, true);
+          el.addEventListener('drop', onDrop, true);
         },
       });
     })();

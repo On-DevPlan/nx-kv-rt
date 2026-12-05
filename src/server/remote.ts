@@ -170,8 +170,20 @@ export class RtClient {
 
   // ─── todo KV 数据层（共享条目，主题固定「共享任务」）──────────────
 
+  /** 当前工作空间 = devctr 组的 KV 命名空间（groupId 维度，组间互不可见）。 */
+  private get scopeQuery(): string {
+    return this.settings.groupId ? `?groupId=${this.settings.groupId}` : '';
+  }
+
   private async kvGet(key: string): Promise<unknown | null> {
-    const d = await this.call<{ value?: string } | null>(`/api/v1/kv/${encodeURIComponent(key)}`);
+    let d: { value?: string } | null;
+    try {
+      d = await this.call<{ value?: string } | null>(`/api/v1/kv/${encodeURIComponent(key)}${this.scopeQuery}`);
+    } catch (e) {
+      // 组内首次使用：devctr 对不存在的 key 回业务错误，语义上就是「空清单」。
+      if (e instanceof RtRemoteError && /not\s*found|不存在/i.test(e.message)) return null;
+      throw e;
+    }
     if (!d || d.value === undefined || d.value === null) return null;
     try {
       return JSON.parse(String(d.value));
@@ -181,9 +193,9 @@ export class RtClient {
   }
 
   private kvSet(key: string, value: unknown): Promise<void> {
-    return this.call<{ message?: string }>('/api/v1/kv', { json: { key, value: JSON.stringify(value) } }).then(
-      () => undefined,
-    );
+    return this.call<{ message?: string }>('/api/v1/kv', {
+      json: { key, value: JSON.stringify(value), ...(this.settings.groupId ? { groupId: this.settings.groupId } : {}) },
+    }).then(() => undefined);
   }
 
   private async listRaw(key: string): Promise<any[]> {
@@ -223,6 +235,8 @@ export class RtClient {
       // 兼容旧客户端（它们只认 text）；我们自己的列表用 title/body 富字段。
       text: `【${input.title}】${body ? '\n\n' + body : ''}`,
       title: input.title,
+      // 富字段：列表/编辑器优先用它，text 只留给旧客户端兜底。
+      body: input.text,
       createdAt: dartNow(),
       doneAt: '',
       note: '',
@@ -244,7 +258,7 @@ export class RtClient {
   }
 
   /** 编辑：只改 open 里 ours 的 title/body/text。 */
-  saveEntry(input: { entryId?: number; groupId: number; title: string; text: string }): Promise<RtEntry> {
+  saveEntry(input: { entryId?: number; groupId: number; title: string; text: string; createdBy?: string }): Promise<RtEntry> {
     // 条目引用的图片 = 正文里 /files/<id> 的出现（贴图通道写入的绝对地址）。
     const fileIds = Array.from(input.text.matchAll(/\/files\/([\w.-]+)/g)).map((m) => m[1]!);
     if (input.entryId) {
@@ -257,7 +271,7 @@ export class RtClient {
       groupId: input.groupId,
       title: input.title,
       text: input.text,
-      createdBy: 'shared',
+      createdBy: input.createdBy || 'shared',
       fileIds,
     });
   }
@@ -302,6 +316,19 @@ export class RtClient {
     return this.toEntry(moved, 'done');
   }
 
+  /** 看板拖回：done → open（清 doneAt/note，条目回到未领取）。 */
+  async reopenEntry(id: number): Promise<RtEntry | null> {
+    const done = await this.listRaw('todo:done');
+    const idx = done.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+    if (idx < 0) return null;
+    const task = done.splice(idx, 1)[0]!;
+    const open = await this.listRaw('todo:open');
+    const moved = { ...task, status: 'open', doneAt: '', note: '' };
+    await this.kvSet('todo:done', done);
+    await this.kvSet('todo:open', [...open, moved]);
+    return this.toEntry(moved, 'open');
+  }
+
   private toEntry(t: any, status: 'open' | 'done'): RtEntry {
     const fileIds: string[] = Array.isArray(t.fileIds) ? t.fileIds.map((f: any) => String(f)) : [];
     return {
@@ -313,7 +340,7 @@ export class RtClient {
       status,
       createdBy: String(t.createdBy || ''),
       createdAt: String(t.createdAt || ''),
-      doneAt: String(t.doneAt || ''),
+      doneAt: localTime(t.doneAt),
       doneNote: String(t.note || ''),
       images: fileIds.map((fid) => ({ id: fid, name: fid, contentType: 'image/png', size: 0 })),
     };
@@ -347,6 +374,17 @@ export class RtClient {
     if (!res.ok) throw new RtRemoteError(res.status, `图片 ${fileId} 下载失败（HTTP ${res.status}）`);
     return Buffer.from(await res.arrayBuffer());
   }
+}
+
+/** 完成时间统一按本地时区展示（历史上可能有 ISO/UTC 两种写法）。 */
+function localTime(v: unknown): string {
+  const s = String(v || '');
+  if (!s) return '';
+  if (!/[Zz]|[+-]\d{2}:?\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 /** Dart toIso8601String 风格时间（沿用快照期 todo 数据口径，不要统一改掉）。 */

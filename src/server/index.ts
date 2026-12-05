@@ -85,6 +85,8 @@ export default definePlugin({
         requireToken(ctx);
         const client = new RtClient(ctx.storage);
         const [who, groups] = await Promise.all([client.whoami(), client.groups()]);
+        // 登录者展示名随 status 回填（旧版本登录态可能没有这一列）。
+        if (who.user && who.user !== settings.user) writeSettings(ctx.storage, { user: who.user });
         return {
           ...base,
           configured: true,
@@ -234,11 +236,13 @@ export default definePlugin({
       requireToken(ctx);
       const client = new RtClient(ctx.storage);
       try {
+        const settings = readSettings(ctx.storage);
         const entry = await client.saveEntry({
           entryId,
-          groupId: Number(params.groupId || readSettings(ctx.storage).groupId),
+          groupId: Number(params.groupId || settings.groupId),
           title,
           text,
+          createdBy: settings.user || 'shared',
         });
         return { ok: true, entry };
       } catch (e) {
@@ -256,6 +260,22 @@ export default definePlugin({
         const ok = await client.deleteEntry(entryId);
         if (!ok) throw new RtRemoteError(404, `远程条目 #${entryId} 不存在`);
         return { ok: true };
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
+    },
+
+    /** 看板拖回：done → open。 */
+    async reopenEntry(ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const entryId = Number(params.entryId || 0);
+      if (!entryId) throw new Error('需要 entryId');
+      requireToken(ctx);
+      const client = new RtClient(ctx.storage);
+      try {
+        const entry = await client.reopenEntry(entryId);
+        if (!entry) throw new RtRemoteError(404, `远程条目 #${entryId} 不在已完成里`);
+        return { ok: true, entry };
       } catch (e) {
         clearOn401(ctx, e);
       }

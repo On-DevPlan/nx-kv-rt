@@ -1,0 +1,82 @@
+// 看板卡片：标题 + md 摘要 + 图片缩略（点击灯箱预览）+ 元信息 + 行内操作。
+import type { RtEntry } from '../shared/types.js';
+import { renderMd } from './md.js';
+
+export default function EntryCard({
+  entry,
+  rtBase,
+  importing,
+  onPreview,
+  onEdit,
+  onDelete,
+  onImport,
+  onReopen,
+}: {
+  entry: RtEntry;
+  rtBase: string;
+  importing: boolean;
+  onPreview: (src: string, alt: string) => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onImport: () => void;
+  onReopen: () => void;
+}) {
+  const images = entry.images.map((img) => ({
+    ...img,
+    src: /^https?:\/\//.test(img.id) ? img.id : `${rtBase}/files/${img.id}`,
+  }));
+  const created = entry.createdAt ? entry.createdAt.slice(5, 16).replace('T', ' ') : '';
+  const doneAt = entry.doneAt ? entry.doneAt.slice(5, 16).replace('T', ' ') : '';
+  // 只有「被领走」这类回执值得展示；看板拖拽产生的空 note 不再渲染。
+  const receipt = entry.status === 'done' && entry.doneNote ? entry.doneNote : '';
+  return (
+    <article className="rt-card2">
+      <div className="rt-card2-head">
+        <h3 className="rt-card2-title">{entry.title}</h3>
+        <span className="rt-card2-id">#{entry.id}</span>
+      </div>
+      {entry.text ? (
+        <div
+          className="rt-card2-body"
+          dangerouslySetInnerHTML={{ __html: renderMd(entry.text, rtBase) }}
+        />
+      ) : null}
+      {images.length ? (
+        <div className="rt-card2-imgs">
+          {images.map((img, i) => (
+            <button
+              key={img.id}
+              type="button"
+              className="rt-thumb"
+              title={`预览 ${img.name}`}
+              onClick={() => onPreview(img.src, img.name || `图片 ${i + 1}`)}
+            >
+              <img src={img.src} alt={img.name} loading="lazy" />
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {entry.status === 'done' ? (
+        <div className="rt-card2-note">✓ 已完成{doneAt ? ` · ${doneAt}` : ''}{receipt ? ` · ${receipt}` : ''}</div>
+      ) : null}
+      <div className="rt-card2-foot">
+        <span className="rt-card2-meta">{entry.createdBy || '—'} · 创建于 {created}</span>
+        <span style={{ flex: 1 }} />
+        {entry.status === 'open' ? (
+          <>
+            <button className="rt-card2-act" onClick={onImport} disabled={importing}>
+              {importing ? '导入中…' : '领到本机'}
+            </button>
+            <button className="rt-card2-act" onClick={onEdit}>编辑</button>
+            <button className="rt-card2-act rt-card2-act-danger" onClick={onDelete}>删除</button>
+          </>
+        ) : (
+          <>
+            <button className="rt-card2-act" onClick={onReopen}>重新打开</button>
+            <button className="rt-card2-act rt-card2-act-danger" onClick={onDelete}>删除</button>
+          </>
+        )}
+      </div>
+    </article>
+  );
+}

@@ -1,12 +1,12 @@
-// 「远程任务」设置页（高密度）：一行头部（登录态 · 工作空间 · 操作）+ 条目流。
-// 登录态/工作空间/共享任务不再各占一张卡，全部收进同一行的头部。
+// 「远程任务」页：devctr 组 = 共享范围。看板（未领取/已完成）+ vditor 编辑器 + 图片预览。
+// 语义：组内条目本来就是共享的，所以动作叫「新建任务」，不再强调"共享"。
 import { useCallback, useEffect, useState } from 'react';
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
 import type { RtEntry, RtGroup } from '../shared/types.js';
 import { importRemoteEntry } from './import-flow.js';
-import { startOidcLogin } from './auth.js';
 import EntryEditor from './EntryEditor.js';
-import { renderMd } from './md.js';
+import Board from './Board.js';
+import Lightbox from './Lightbox.js';
 
 interface Status {
   baseUrl: string;
@@ -27,46 +27,57 @@ interface EditorState {
   entry?: RtEntry;
 }
 
+function displayName(user: string): string {
+  if (!user) return '未登录';
+  if (user.includes('@')) return user.split('@')[0] || user;
+  return user;
+}
+
 export default function SharePage({ api }: { api: PluginClientApi }) {
   const [status, setStatus] = useState<Status | null>(null);
-  const [baseUrlInput, setBaseUrlInput] = useState('');
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [tab, setTab] = useState<'open' | 'done'>('open');
   const [entries, setEntries] = useState<RtEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(0);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorBusy, setEditorBusy] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [groupMode, setGroupMode] = useState<'' | 'create' | 'rename' | 'menu'>('');
   const [groupInput, setGroupInput] = useState('');
-  const [groupMode, setGroupMode] = useState<'' | 'create' | 'rename'>('');
+  const [baseUrlInput, setBaseUrlInput] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [loginBusy, setLoginBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-  const [loginBusy, setLoginBusy] = useState(false);
 
-  const loadEntries = useCallback(async (groupId: number, which: 'open' | 'done') => {
-    setEntries([]);
-    try {
-      const data = (await api.rpc('listEntries', { groupId, status: which })) as { entries: RtEntry[] };
-      setEntries(data.entries);
-    } catch (e) {
-      setErr(String((e as Error)?.message || e));
-    }
-  }, [api]);
-
-  const refresh = useCallback(async () => {
+  const loadEntries = useCallback(async () => {
     setLoading(true);
-    setErr('');
     try {
-      const s = (await api.rpc('status')) as Status;
-      setStatus(s);
-      setBaseUrlInput(s.baseUrl);
-      if (s.authed && s.groupId) await loadEntries(s.groupId, tab);
+      // 一次拿全（open + done），看板两列共用一份数据。
+      const data = (await api.rpc('listEntries', { status: 'all' })) as { entries: RtEntry[] };
+      setEntries(data.entries);
     } catch (e) {
       setErr(String((e as Error)?.message || e));
     } finally {
       setLoading(false);
     }
-  }, [api, loadEntries, tab]);
+  }, [api]);
+
+  const refresh = useCallback(async () => {
+    setErr('');
+    try {
+      const s = (await api.rpc('status')) as Status;
+      if (s.authed && !s.groupId && s.groups && s.groups.length) {
+        s.groupId = s.groups[0]!.id;
+        await api.rpc('setGroup', { groupId: s.groupId });
+      }
+      setStatus(s);
+      setBaseUrlInput(s.baseUrl);
+      if (s.authed) await loadEntries();
+      else setEntries([]);
+    } catch (e) {
+      setErr(String((e as Error)?.message || e));
+    }
+  }, [api, loadEntries]);
 
   useEffect(() => {
     void refresh();
@@ -78,31 +89,29 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
     return () => clearTimeout(t);
   }, [msg]);
 
-  const uploadImage = useCallback(async (file: File): Promise<string> => {
-    const dataB64 = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error('读文件失败'));
-      reader.readAsDataURL(file);
-    });
-    const r = (await api.rpc('uploadImage', {
-      name: file.name,
-      contentType: file.type || 'image/png',
-      dataB64,
-    })) as { image: { id: string } };
-    return `${status?.baseUrl || ''}/files/${r.image.id}`;
-  }, [api, status?.baseUrl]);
-
-  async function switchTab(which: 'open' | 'done') {
-    setTab(which);
-    if (status?.groupId) await loadEntries(status.groupId, which);
-  }
+  const uploadImage = useCallback(
+    async (file: File): Promise<string> => {
+      const dataB64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('读文件失败'));
+        reader.readAsDataURL(file);
+      });
+      const r = (await api.rpc('uploadImage', {
+        name: file.name,
+        contentType: file.type || 'image/png',
+        dataB64,
+      })) as { image: { id: string } };
+      return `${status?.baseUrl || ''}/files/${r.image.id}`;
+    },
+    [api, status?.baseUrl],
+  );
 
   async function switchGroup(groupId: number) {
     if (!status) return;
     setStatus({ ...status, groupId });
     await api.rpc('setGroup', { groupId });
-    await loadEntries(groupId, tab);
+    await loadEntries();
   }
 
   async function logout() {
@@ -110,17 +119,6 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
     setEntries([]);
     setMsg('已退出登录');
     await refresh();
-  }
-
-  async function saveBaseUrl() {
-    setErr('');
-    try {
-      const r = (await api.rpc('setBaseUrl', { baseUrl: baseUrlInput })) as { baseUrl: string };
-      setMsg(`服务地址已设为 ${r.baseUrl}`);
-      await refresh();
-    } catch (e) {
-      setErr(String((e as Error)?.message || e));
-    }
   }
 
   async function saveGroup() {
@@ -131,16 +129,14 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
       if (groupMode === 'create') {
         const r = (await api.rpc('createGroup', { name })) as { group: RtGroup };
         await api.rpc('setGroup', { groupId: r.group.id });
-        const s = (await api.rpc('status')) as Status;
-        setStatus(s);
         setMsg(`已创建「${name}」`);
       } else if (groupMode === 'rename' && status?.groupId) {
-        const r = (await api.rpc('renameGroup', { groupId: status.groupId, name })) as { groups: RtGroup[] };
-        setStatus((s) => (s ? { ...s, groups: r.groups } : s));
-        setMsg(`已改名「${name}」`);
+        await api.rpc('renameGroup', { groupId: status.groupId, name });
+        setMsg(`已改名为「${name}」`);
       }
-      setGroupInput('');
       setGroupMode('');
+      setGroupInput('');
+      await refresh();
     } catch (e) {
       setErr(String((e as Error)?.message || e));
     }
@@ -154,10 +150,9 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
     try {
       const r = (await api.rpc('deleteGroup', { groupId: status.groupId })) as { groups: RtGroup[] };
       const first = r.groups[0]?.id || 0;
-      setStatus((s) => (s ? { ...s, groups: r.groups, groupId: first } : s));
       await api.rpc('setGroup', { groupId: first });
       setMsg('工作空间已删除');
-      if (first) await loadEntries(first, tab);
+      await refresh();
     } catch (e) {
       setErr(String((e as Error)?.message || e));
     }
@@ -169,17 +164,17 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
     try {
       if (editor?.mode === 'edit' && editor.entry) {
         await api.rpc('saveEntry', { entryId: editor.entry.id, title: draft.title, text: draft.text });
-        setMsg(`#${editor.entry.id} 已更新`);
+        setMsg(`#${editor.entry.id} 已保存`);
       } else {
         const r = (await api.rpc('saveEntry', {
           groupId: status?.groupId || 0,
           title: draft.title,
           text: draft.text,
         })) as { entry: RtEntry };
-        setMsg(`已共享 #${r.entry.id}`);
+        setMsg(`已创建 #${r.entry.id}`);
       }
       setEditor(null);
-      if (status?.groupId) await loadEntries(status.groupId, tab);
+      await loadEntries();
     } catch (e) {
       setErr(String((e as Error)?.message || e));
     } finally {
@@ -187,27 +182,41 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
     }
   }
 
-  async function deleteEntry(entryId: number) {
-    if (!window.confirm(`删除远程条目 #${entryId}？`)) return;
+  async function deleteEntry(entry: RtEntry) {
+    if (!window.confirm(`删除「${entry.title}」？`)) return;
     setErr('');
     try {
-      await api.rpc('deleteEntry', { entryId });
-      setMsg(`#${entryId} 已删除`);
-      if (status?.groupId) await loadEntries(status.groupId, tab);
+      await api.rpc('deleteEntry', { entryId: entry.id });
+      setMsg(`#${entry.id} 已删除`);
+      await loadEntries();
     } catch (e) {
       setErr(String((e as Error)?.message || e));
     }
   }
 
-  async function importOne(entryId: number) {
-    setImporting(entryId);
+  async function moveEntry(entry: RtEntry, to: 'open' | 'done') {
+    setErr('');
+    // 乐观更新：拖完立刻落到目标列，失败再整体回读。
+    setEntries((list) => list.map((x) => (x.id === entry.id ? { ...x, status: to } : x)));
+    try {
+      if (to === 'done') await api.rpc('markDone', { entryId: entry.id, note: '' });
+      else await api.rpc('reopenEntry', { entryId: entry.id });
+      await loadEntries();
+    } catch (e) {
+      setErr(String((e as Error)?.message || e));
+      await loadEntries();
+    }
+  }
+
+  async function importOne(entry: RtEntry) {
+    setImporting(entry.id);
     setErr('');
     setMsg('');
     try {
-      const result = await importRemoteEntry(api, entryId);
-      const imgNote = result.failures.length ? `；${result.failures.length} 张图片未挂上：${result.failures.join('；')}` : '';
-      setMsg(`#${entryId} → 本地任务 #${result.taskId}${imgNote}`);
-      if (status?.groupId) await loadEntries(status.groupId, tab);
+      const result = await importRemoteEntry(api, entry.id);
+      const imgNote = result.failures.length ? `；${result.failures.length} 张图片未挂上` : '';
+      setMsg(`#${entry.id} → 本地任务 #${result.taskId}${imgNote}`);
+      await loadEntries();
     } catch (e) {
       setErr(String((e as Error)?.message || e));
     } finally {
@@ -215,156 +224,163 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
     }
   }
 
+  async function saveBaseUrl() {
+    setErr('');
+    try {
+      const r = (await api.rpc('setBaseUrl', { baseUrl: baseUrlInput })) as { baseUrl: string };
+      setMsg(`服务地址已设为 ${r.baseUrl}`);
+      await refresh();
+    } catch (e) {
+      setErr(String((e as Error)?.message || e));
+    }
+  }
+
   const currentGroup = (status?.groups || []).find((g) => g.id === status?.groupId);
+  const name = displayName(status?.user || '');
 
   return (
-    <div className="rt-page">
-      {err ? <div className="rt-error">{err}</div> : null}
-      {msg ? <div className="rt-ok rt-flash">{msg}</div> : null}
-
+    <div className="rt-page rt-shell">
       {!status?.authed ? (
-        <div className="rt-card">
-          <div className="rt-row">
-            <button
-              className="rt-btn rt-btn-primary rt-btn-small"
-              disabled={loginBusy}
-              onClick={() => {
-                setLoginBusy(true);
-                setErr('');
-                startOidcLogin(api)
-                  .catch((e) => {
-                    setErr(String((e as Error)?.message || e));
-                    setLoginBusy(false);
-                  });
-              }}
-            >
-              {loginBusy ? '正在跳转登录平台…' : 'OIDC 统一登录'}
-            </button>
-            <span className="rt-meta">
-              跳转统一登录平台（goah）授权后即可使用；远程服务 {status?.baseUrl || '—'}
+        <div className="rt-login">
+          <div className="rt-login-card">
+            <div className="rt-login-title">远程任务</div>
+            <p className="rt-login-sub">
+              登录 devctr（统一身份）后，按工作空间查看与维护共享任务。服务地址 {status?.baseUrl || '—'}
               {status?.error ? ` · ${status.error}` : ''}
-            </span>
-          </div>
-          {showAdvanced || status?.baseUrlOverridden ? (
-            <div className="rt-row" style={{ marginTop: 6 }}>
-              <input
-                className="rt-input"
-                style={{ width: 220 }}
-                type="text"
-                value={baseUrlInput}
-                onChange={(e) => setBaseUrlInput(e.target.value)}
-              />
-              <button className="rt-btn rt-btn-small" onClick={() => void saveBaseUrl()}>保存地址</button>
+            </p>
+            <div className="rt-row">
+              <button
+                className="rt-btn rt-btn-primary"
+                disabled={loginBusy}
+                onClick={() => {
+                  setLoginBusy(true);
+                  setErr('');
+                  // 登录跳转在 auth.ts；这里动态引入避免循环依赖。
+                  import('./auth.js')
+                    .then((m) => m.startOidcLogin(api))
+                    .catch((e) => {
+                      setErr(String((e as Error)?.message || e));
+                      setLoginBusy(false);
+                    });
+                }}
+              >
+                {loginBusy ? '正在跳转…' : '统一登录'}
+              </button>
+              <button className="rt-btn rt-btn-ghost" onClick={() => setShowAdvanced((v) => !v)}>
+                {showAdvanced ? '收起' : '服务地址'}
+              </button>
             </div>
-          ) : null}
-          <button className="rt-btn rt-btn-small" style={{ marginTop: 6 }} onClick={() => setShowAdvanced((v) => !v)}>
-            {showAdvanced ? '收起' : '改服务地址'}
-          </button>
-        </div>
-      ) : (
-        <>
-          <div className="rt-card">
-            <div className="rt-row rt-head-line">
-              <span className="rt-badge rt-badge-open" title={`统一登录 ${status.mode === 'oidc' ? 'OIDC' : status.mode || ''}`}>
-                {status.user}
-              </span>
-              <button className="rt-btn rt-btn-mini" onClick={() => void logout()}>退出</button>
-              <span className="rt-sep" />
-              <select className="rt-select" value={status.groupId} onChange={(e) => void switchGroup(Number(e.target.value))} title="切换工作空间">
-                {(status.groups || []).map((g) => (
-                  <option key={g.id} value={g.id}>{g.name}</option>
-                ))}
-              </select>
-              {groupMode === '' ? (
-                <>
-                  <button className="rt-btn rt-btn-mini" title="新建工作空间" onClick={() => { setGroupMode('create'); setGroupInput(''); }}>＋</button>
-                  {currentGroup ? (
-                    <>
-                      <button className="rt-btn rt-btn-mini" title={`重命名「${currentGroup.name}」`} onClick={() => { setGroupMode('rename'); setGroupInput(currentGroup.name); }}>✎</button>
-                      <button className="rt-btn rt-btn-mini" title="删除工作空间（须为空）" onClick={() => void deleteGroup()}>✕</button>
-                    </>
-                  ) : null}
-                </>
-              ) : null}
-              <span style={{ flex: 1 }} />
-              {tab === 'open' ? (
-                <button className="rt-btn rt-btn-primary rt-btn-small" onClick={() => setEditor({ mode: 'create' })} disabled={!status.groupId}>
-                  共享一条任务
-                </button>
-              ) : null}
-              <div className="rt-seg">
-                <button className={tab === 'open' ? 'active' : ''} onClick={() => void switchTab('open')}>未领取</button>
-                <button className={tab === 'done' ? 'active' : ''} onClick={() => void switchTab('done')}>已完成</button>
-              </div>
-              <button className="rt-btn rt-btn-mini" onClick={() => status.groupId && void loadEntries(status.groupId, tab)}>刷新</button>
-            </div>
-            {groupMode !== '' ? (
-              <div className="rt-row" style={{ marginTop: 6 }}>
+            {showAdvanced ? (
+              <div className="rt-row" style={{ marginTop: 8 }}>
                 <input
                   className="rt-input"
-                  style={{ width: 220 }}
-                  type="text"
-                  value={groupInput}
-                  placeholder={groupMode === 'create' ? '新工作空间名' : '改名为什么'}
-                  onChange={(e) => setGroupInput(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && void saveGroup()}
+                  value={baseUrlInput}
+                  onChange={(e) => setBaseUrlInput(e.target.value)}
+                  placeholder="http://47.110.80.47:8988"
                 />
-                <button className="rt-btn rt-btn-primary rt-btn-mini" onClick={() => void saveGroup()}>确定</button>
-                <button className="rt-btn rt-btn-mini" onClick={() => setGroupMode('')}>取消</button>
+                <button className="rt-btn rt-btn-mini" onClick={() => void saveBaseUrl()}>保存</button>
               </div>
             ) : null}
           </div>
+        </div>
+      ) : (
+        <>
+          <header className="rt-head2">
+            <div className="rt-user" title={status.user}>
+              <span className="rt-avatar">{name.slice(0, 1).toUpperCase()}</span>
+              <span className="rt-user-name">{name}</span>
+            </div>
+            <span className="rt-vline" />
+            <button
+              className="rt-group-trigger"
+              title={`当前工作空间：${currentGroup?.name || '—'}（点击切换 / 管理）`}
+              onClick={() => setGroupMode(groupMode === 'menu' ? '' : 'menu')}
+            >
+              <span className="rt-group-badge">{(currentGroup?.name || '—').slice(0, 1)}</span>
+              <span className="rt-group-name">{currentGroup?.name || '选择工作空间'}</span>
+              <span className="rt-chevron">⌄</span>
+            </button>
+            <span style={{ flex: 1 }} />
+            <button className="rt-btn rt-btn-primary" onClick={() => setEditor({ mode: 'create' })} disabled={!status.groupId}>
+              新建任务
+            </button>
+            <button className="rt-icon-btn" title="刷新" onClick={() => void loadEntries()}>↻</button>
+            <button className="rt-btn rt-btn-ghost rt-btn-mini" title="退出登录" onClick={() => void logout()}>退出</button>
+          </header>
 
-          {loading ? <div className="rt-muted">加载中…</div> : null}
-          {!loading && entries.length === 0 ? (
-            <div className="rt-muted">
-              {tab === 'open' ? '（空）——点「共享一条任务」发一条，或在 rt 面板录入' : '（空）'}
+          {groupMode === 'menu' ? (
+            <div className="rt-pop">
+              {(status.groups || []).map((g) => (
+                <button
+                  key={g.id}
+                  className={`rt-pop-item${g.id === status.groupId ? ' is-current' : ''}`}
+                  onClick={() => { setGroupMode(''); if (g.id !== status.groupId) void switchGroup(g.id); }}
+                >
+                  {g.name}
+                </button>
+              ))}
+              <div className="rt-pop-sep" />
+              <button className="rt-pop-item" onClick={() => { setGroupMode('create'); setGroupInput(''); }}>新建工作空间</button>
+              <button className="rt-pop-item" onClick={() => { setGroupMode('rename'); setGroupInput(currentGroup?.name || ''); }}>重命名当前工作空间</button>
+              <button className="rt-pop-item rt-pop-danger" onClick={() => void deleteGroup()}>删除当前工作空间</button>
             </div>
           ) : null}
-          {entries.map((e) => (
-            <div className="rt-entry" key={e.id}>
-              <div className="rt-card-head">
-                <span className="rt-card-title">{e.title}</span>
-                <span className="rt-badge">#{e.id}</span>
-                {e.images.length ? <span className="rt-badge rt-badge-img">🖼 {e.images.length}</span> : null}
-                <span style={{ flex: 1 }} />
-                <span className="rt-meta">{e.createdBy} · {e.createdAt.slice(5, 16).replace('T', ' ')}</span>
-                {e.status === 'open' ? (
-                  <>
-                    <button className="rt-btn rt-btn-small" onClick={() => setEditor({ mode: 'edit', entry: e })}>编辑</button>
-                    <button className="rt-btn rt-btn-small" onClick={() => void deleteEntry(e.id)}>删除</button>
-                  </>
-                ) : null}
-              </div>
-              {e.text ? (
-                <div className="rt-md-preview rt-text" dangerouslySetInnerHTML={{ __html: renderMd(e.text, status.baseUrl) }} />
-              ) : null}
-              {e.status === 'done' && e.doneNote ? <div className="rt-done-note">✓ {e.doneNote}</div> : null}
-              {e.status === 'open' ? (
-                <div className="rt-row" style={{ marginTop: 4 }}>
-                  <button className="rt-btn rt-btn-small" disabled={importing !== 0} onClick={() => void importOne(e.id)}>
-                    {importing === e.id ? '导入中…' : '创建本地任务'}
-                  </button>
-                  {e.images.length ? <span className="rt-meta">图片 {e.images.length} 张随任务自动挂附件</span> : null}
-                </div>
-              ) : null}
-            </div>
-          ))}
 
-          {editor ? (
-            <EntryEditor
-              mode={editor.mode}
-              initialTitle={editor.entry?.title || ''}
-              initialText={editor.entry?.text || ''}
-              rtBase={status.baseUrl}
-              busy={editorBusy}
-              onSave={(draft) => void saveEntry(draft)}
-              onCancel={() => setEditor(null)}
-              uploadImage={uploadImage}
-            />
+          {groupMode === 'create' || groupMode === 'rename' ? (
+            <div className="rt-inline-form">
+              <input
+                className="rt-input"
+                value={groupInput}
+                autoFocus
+                placeholder={groupMode === 'create' ? '新工作空间名' : '改名为'}
+                onChange={(e) => setGroupInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void saveGroup();
+                  if (e.key === 'Escape') setGroupMode('');
+                }}
+              />
+              <button className="rt-btn rt-btn-primary rt-btn-mini" onClick={() => void saveGroup()}>确定</button>
+              <button className="rt-btn rt-btn-ghost rt-btn-mini" onClick={() => setGroupMode('')}>取消</button>
+            </div>
           ) : null}
+
+          {err ? <div className="rt-error">{err}</div> : null}
+          {msg ? <div className="rt-toast">✓ {msg}</div> : null}
+
+          <div className="rt-board-wrap">
+            {loading && entries.length === 0 ? (
+              <div className="rt-muted" style={{ padding: 24 }}>加载中…</div>
+            ) : (
+              <Board
+                entries={entries}
+                rtBase={status.baseUrl}
+                importing={importing}
+                onPreview={(src, alt) => setLightbox({ src, alt })}
+                onEdit={(e) => setEditor({ mode: 'edit', entry: e })}
+                onDelete={(e) => void deleteEntry(e)}
+                onImport={(e) => void importOne(e)}
+                onReopen={(e) => void moveEntry(e, 'open')}
+                onMove={(e, to) => void moveEntry(e, to)}
+              />
+            )}
+          </div>
         </>
       )}
+
+      {lightbox ? <Lightbox src={lightbox.src} alt={lightbox.alt} onClose={() => setLightbox(null)} /> : null}
+
+      {editor ? (
+        <EntryEditor
+          mode={editor.mode}
+          initialTitle={editor.entry?.title || ''}
+          initialText={editor.entry?.text || ''}
+          rtBase={status?.baseUrl || ''}
+          busy={editorBusy}
+          onSave={(draft) => void saveEntry(draft)}
+          onCancel={() => setEditor(null)}
+          uploadImage={uploadImage}
+        />
+      ) : null}
     </div>
   );
 }
