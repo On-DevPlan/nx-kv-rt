@@ -3,7 +3,7 @@
 // 三类消费者：自见面板（cookie session）、nx-kv-rt 插件（Bearer PAT）、脚本 CLI。
 // 认证形态只有两种：session cookie（OIDC / dev 登录后签发）与接入令牌（PAT）。
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, statSync, unlinkSync } from 'node:fs';
 import { extname, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
@@ -237,6 +237,17 @@ export class RtServer {
       if (path === '/api/logout' && req.method === 'POST') return await this.logout(req, res);
       if (path === '/api/groups' && req.method === 'GET') return await this.listGroups(req, res);
       if (path === '/api/groups' && req.method === 'POST') return await this.addGroup(req, res);
+      {
+        const gid = /^\/api\/groups\/(\d+)$/.exec(path);
+        if (gid && req.method === 'PUT') return await this.renameGroup(res, Number(gid[1]), req);
+        if (gid && req.method === 'DELETE') return await this.deleteGroup(res, Number(gid[1]), req);
+      }
+      {
+        const eid = /^\/api\/entries\/(\d+)$/.exec(path);
+        if (eid && req.method === 'GET') return await this.getEntry(req, res, Number(eid[1]));
+        if (eid && req.method === 'PATCH') return await this.patchEntry(res, Number(eid[1]), req);
+        if (eid && req.method === 'DELETE') return await this.deleteEntry(res, Number(eid[1]), req);
+      }
       if (path === '/api/entries' && req.method === 'GET') return await this.listEntries(req, res, url);
       if (path === '/api/entries' && req.method === 'POST') return await this.addEntry(req, res);
       {
@@ -348,6 +359,69 @@ export class RtServer {
     await this.requireAuth(req);
     const groups: RtGroup[] = this.store.listGroups();
     this.json(res, 200, { groups });
+  }
+
+  private async renameGroup(res: ServerResponse, id: number, req: IncomingMessage): Promise<void> {
+    this.requireAuth(req);
+    const body = await this.jsonBody(req);
+    try {
+      this.json(res, 200, { group: this.store.renameGroup(id, String(body.name || '')) });
+    } catch (e) {
+      throw new HttpError(400, String((e as Error)?.message || e));
+    }
+  }
+
+  private async deleteGroup(res: ServerResponse, id: number, req: IncomingMessage): Promise<void> {
+    this.requireAuth(req);
+    if (!this.store.groupOf(id)) throw new HttpError(404, `group ${id} 不存在`);
+    try {
+      this.store.deleteGroup(id);
+    } catch (e) {
+      throw new HttpError(400, String((e as Error)?.message || e));
+    }
+    this.json(res, 200, { ok: true });
+  }
+
+  private async getEntry(req: IncomingMessage, res: ServerResponse, id: number): Promise<void> {
+    this.requireAuth(req);
+    const entry = this.store.entryOf(id);
+    if (!entry) throw new HttpError(404, `条目 ${id} 不存在`);
+    this.json(res, 200, { entry });
+  }
+
+  private async patchEntry(res: ServerResponse, id: number, req: IncomingMessage): Promise<void> {
+    this.requireAuth(req);
+    const body = await this.jsonBody(req);
+    const patch: { title?: string; text?: string } = {};
+    if (body.title !== undefined) patch.title = String(body.title);
+    if (body.text !== undefined) patch.text = String(body.text);
+    if (!Object.keys(patch).length) throw new HttpError(400, '没有要改的字段（title / text）');
+    try {
+      const entry = this.store.updateEntry(id, patch);
+      if (!entry) throw new HttpError(404, `条目 ${id} 不存在`);
+      this.json(res, 200, { entry });
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      throw new HttpError(400, String((e as Error)?.message || e));
+    }
+  }
+
+  private async deleteEntry(res: ServerResponse, id: number, req: IncomingMessage): Promise<void> {
+    this.requireAuth(req);
+    const entry = this.store.entryOf(id);
+    if (!entry) throw new HttpError(404, `条目 ${id} 不存在`);
+    this.store.deleteEntry(id);
+    // 图片元数据行已随条目删除，落盘文件顺手清掉（读不到就跳过）。
+    for (const img of entry.images) {
+      const meta = this.store.imageMeta(img.id);
+      if (!meta) continue;
+      try {
+        unlinkSync(this.store.imageFilePath(img.id, meta.ext));
+      } catch {
+        // 文件已不在：忽略
+      }
+    }
+    this.json(res, 200, { ok: true, removedImages: entry.images.length });
   }
 
   private async addGroup(req: IncomingMessage, res: ServerResponse): Promise<void> {

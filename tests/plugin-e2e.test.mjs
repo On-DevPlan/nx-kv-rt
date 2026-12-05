@@ -119,7 +119,7 @@ after(() => {
 const rtUrl = (path, token) =>
   fetch(process.env.NX_RT_DEFAULT_BASE_URL + path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
 
-async function seedEntry(title, text, withImage) {
+async function seedEntry(title, text, withImage, groupIdOverride = 0) {
   const groups = (await (await rtUrl('/api/groups', pat)).json()).groups;
   const imageIds = [];
   if (withImage) {
@@ -140,10 +140,10 @@ async function seedEntry(title, text, withImage) {
     await fetch(`${process.env.NX_RT_DEFAULT_BASE_URL}/api/entries`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${pat}` },
-      body: JSON.stringify({ groupId: groups[0].id, title, text, imageIds }),
+      body: JSON.stringify({ groupId: groupIdOverride || groups[0].id, title, text, imageIds }),
     })
   ).json();
-  return { entry: created.entry, groupId: groups[0].id };
+  return { entry: created.entry, groupId: groupIdOverride || groups[0].id };
 }
 
 test('未登录：status 给出默认地址与登录入口，不带 token 调 rt 一律 401', async () => {
@@ -236,4 +236,55 @@ test('退出登录：清本机 token', async () => {
   await plugin.rpc.logout(ctx);
   const st = await plugin.rpc.status(ctx);
   assert.equal(st.authed, false);
+});
+
+test('工作空间 CRUD：新建 → 改名 → 空组删除；非空组拒绝删除', async () => {
+  // 前置：重新登录（上个用例退出了）。
+  await plugin.rpc.oidcCallback(ctx, {
+    code: 'good-code',
+    verifier: 'verifier-1',
+    redirectUri: 'http://localhost:7877/plugins/nx-kv-rt/assets/oauth-callback.html',
+  });
+  const created = await plugin.rpc.createGroup(ctx, { name: '测试工作空间' });
+  assert.ok(created.group.id > 0);
+  const renamed = await plugin.rpc.renameGroup(ctx, { groupId: created.group.id, name: '改名后的组' });
+  assert.equal(renamed.group.name, '改名后的组');
+  const seeded = await seedEntry('挡删除的条目', '', false, created.group.id);
+  await assert.rejects(() => plugin.rpc.deleteGroup(ctx, { groupId: created.group.id }), /1 条条目/);
+  await plugin.rpc.deleteEntry(ctx, { entryId: seeded.entry.id });
+  const removed = await plugin.rpc.deleteGroup(ctx, { groupId: created.group.id });
+  assert.equal(removed.ok, true);
+  assert.equal(removed.groups.some((g) => g.id === created.group.id), false);
+  // 重名冲突被拒（新建同名）。
+  await plugin.rpc.createGroup(ctx, { name: '重名冲突组' });
+  await assert.rejects(() => plugin.rpc.createGroup(ctx, { name: '重名冲突组' }), /已被占用/);
+});
+
+test('条目 CRUD：saveEntry 新建与编辑，deleteEntry 删除；贴图通道', async () => {
+  const groups = (await (await rtUrl('/api/groups', pat)).json()).groups;
+  const created = await plugin.rpc.saveEntry(ctx, {
+    groupId: groups[0].id,
+    title: '【测试】md 条目',
+    text: '# 标题\n\n- 列表项\n\n```js\nconst a = 1;\n```',
+  });
+  assert.equal(created.entry.title, '【测试】md 条目');
+  const edited = await plugin.rpc.saveEntry(ctx, {
+    entryId: created.entry.id,
+    title: '【测试】md 条目（改）',
+    text: '改后的正文',
+  });
+  assert.equal(edited.entry.title, '【测试】md 条目（改）');
+  assert.equal(edited.entry.text, '改后的正文');
+  const deleted = await plugin.rpc.deleteEntry(ctx, { entryId: created.entry.id });
+  assert.equal(deleted.ok, true);
+  const open = await plugin.rpc.listEntries(ctx, { groupId: groups[0].id, status: 'open' });
+  assert.equal(open.entries.some((e) => e.id === created.entry.id), false);
+
+  const up = await plugin.rpc.uploadImage(ctx, {
+    name: 'diag.png',
+    contentType: 'image/png',
+    dataB64: Buffer.from('\x89PNG\r\n\x1a\nupload-probe').toString('base64'),
+  });
+  assert.ok(up.image.id);
+  assert.equal((await rtUrl(`/images/${up.image.id}`, pat)).status, 200);
 });

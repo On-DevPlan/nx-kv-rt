@@ -233,6 +233,107 @@ export default definePlugin({
       };
     },
 
+    /** 工作空间 CRUD：新建 / 改名 / 删除（组内有条目时 rt 会拒绝，错误原样透出）。 */
+    async createGroup(ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const name = String(params.name || '').trim();
+      if (!name) throw new Error('工作空间名不能为空');
+      await ensureToken(ctx);
+      const client = new RtClient(ctx.storage);
+      try {
+        const group = await client.createGroup(name);
+        return { ok: true, group, groups: await client.groups() };
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
+    },
+
+    async renameGroup(ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const groupId = Number(params.groupId || 0);
+      const name = String(params.name || '').trim();
+      if (!groupId || !name) throw new Error('需要 groupId 与 name');
+      await ensureToken(ctx);
+      const client = new RtClient(ctx.storage);
+      try {
+        const group = await client.renameGroup(groupId, name);
+        return { ok: true, group, groups: await client.groups() };
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
+    },
+
+    async deleteGroup(ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const groupId = Number(params.groupId || 0);
+      if (!groupId) throw new Error('需要 groupId');
+      await ensureToken(ctx);
+      const client = new RtClient(ctx.storage);
+      try {
+        await client.deleteGroup(groupId);
+        const settings = readSettings(ctx.storage);
+        if (settings.groupId === groupId) writeSettings(ctx.storage, { groupId: 0 });
+        return { ok: true, groups: await client.groups() };
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
+    },
+
+    /** 条目 U：新建 / 编辑（title + md 正文）。done 条目不改状态。 */
+    async saveEntry(ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const entryId = Number(params.entryId || 0) || undefined;
+      const title = String(params.title || '').trim();
+      const text = String(params.text ?? '');
+      if (!title) throw new Error('标题不能为空');
+      await ensureToken(ctx);
+      const client = new RtClient(ctx.storage);
+      try {
+        const entry = await client.saveEntry({
+          entryId,
+          groupId: Number(params.groupId || readSettings(ctx.storage).groupId),
+          title,
+          text,
+        });
+        return { ok: true, entry };
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
+    },
+
+    /** 条目 D：删除远程条目（连同它的图片记录）。 */
+    async deleteEntry(ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const entryId = Number(params.entryId || 0);
+      if (!entryId) throw new Error('需要 entryId');
+      await ensureToken(ctx);
+      const client = new RtClient(ctx.storage);
+      try {
+        await client.deleteEntry(entryId);
+        return { ok: true };
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
+    },
+
+    /** md 编辑器贴图：base64 → rt 附件仓，返回 /images/<id>（相对路径，配合 rtBase 用）。 */
+    async uploadImage(ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const name = String(params.name || 'image.png')
+        .replace(/[\/:*?\"<>|\r\n]/g, '_');
+      const contentType = String(params.contentType || 'image/png');
+      const dataB64 = String(params.dataB64 || '');
+      if (!dataB64) throw new Error('缺少 dataB64');
+      await ensureToken(ctx);
+      const client = new RtClient(ctx.storage);
+      try {
+        const image = await client.uploadImage({ name, contentType, dataB64 });
+        return { ok: true, image };
+      } catch (e) {
+        clearOn401(ctx, e);
+      }
+    },
+
     /** 本地任务落好之后回填远程：done + note（被哪个队列领走了）。 */
     async markDone(ctx: PluginContext, raw: unknown) {
       const params = paramsOf(raw);

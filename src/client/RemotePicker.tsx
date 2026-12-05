@@ -33,7 +33,7 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
       const s = (await api.rpc('status')) as Status;
       // 没选过工作空间时回落到第一个（选一次就会持久化）。
       if (s.authed && !s.groupId && s.groups && s.groups.length) {
-        s.groupId = s.groups[0].id;
+        s.groupId = s.groups[0]!.id;
         await api.rpc('setGroup', { groupId: s.groupId });
       }
       setStatus(s);

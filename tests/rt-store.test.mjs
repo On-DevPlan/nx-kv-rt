@@ -17,8 +17,8 @@ test('首启自动建默认工作空间，重名组幂等', () => {
     const groups = store.listGroups();
     assert.equal(groups.length, 1);
     assert.equal(groups[0].name, '默认工作空间');
-    const again = store.addGroup('默认工作空间');
-    assert.equal(again.id, groups[0].id);
+    // 重名 = 冲突报错（UI 的「新建」语义，不是幂等并入）。
+    assert.throws(() => store.addGroup('默认工作空间'), /已被占用/);
     assert.equal(store.listGroups().length, 1);
   } finally {
     store.close();

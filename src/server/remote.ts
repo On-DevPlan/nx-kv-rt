@@ -66,6 +66,38 @@ export class RtClient {
     return this.call<{ entries: RtEntry[] }>(`/api/entries?${q}`).then((d) => d.entries);
   }
 
+  createGroup(name: string): Promise<RtGroup> {
+    return this.call<{ group: RtGroup }>('/api/groups', { json: { name } }).then((d) => d.group);
+  }
+
+  renameGroup(groupId: number, name: string): Promise<RtGroup> {
+    return this.call<{ group: RtGroup }>(`/api/groups/${groupId}`, { method: 'PUT', json: { name } }).then((d) => d.group);
+  }
+
+  deleteGroup(groupId: number): Promise<void> {
+    return this.call<{ ok: boolean }>(`/api/groups/${groupId}`, { method: 'DELETE' }).then(() => undefined);
+  }
+
+  saveEntry(input: { entryId?: number; groupId: number; title: string; text: string }): Promise<RtEntry> {
+    if (input.entryId) {
+      const patch: Record<string, string> = {};
+      if (input.title !== undefined) patch.title = input.title;
+      if (input.text !== undefined) patch.text = input.text;
+      return this.call<{ entry: RtEntry }>(`/api/entries/${input.entryId}`, { method: 'PATCH', json: patch }).then((d) => d.entry);
+    }
+    return this.call<{ entry: RtEntry }>('/api/entries', {
+      json: { groupId: input.groupId, title: input.title, text: input.text },
+    }).then((d) => d.entry);
+  }
+
+  deleteEntry(entryId: number): Promise<void> {
+    return this.call<{ ok: boolean }>(`/api/entries/${entryId}`, { method: 'DELETE' }).then(() => undefined);
+  }
+
+  uploadImage(input: { name: string; contentType: string; dataB64: string }): Promise<{ id: string; name: string }> {
+    return this.call<{ image: { id: string; name: string } }>('/api/images', { json: input }).then((d) => d.image);
+  }
+
   markDone(entryId: number, note: string): Promise<RtEntry> {
     return this.call<{ entry: RtEntry }>(`/api/entries/${entryId}/done`, { json: { note } }).then((d) => d.entry);
   }

@@ -86,13 +86,29 @@ export class RtStore {
   addGroup(name: string): RtGroup {
     const trimmed = String(name || '').trim();
     if (!trimmed) throw new Error('group 名不能为空');
-    const hit = this.db.prepare('SELECT id, name, created_at FROM groups WHERE name = ?').get(trimmed) as any;
-    if (hit) return { id: Number(hit.id), name: String(hit.name), createdAt: String(hit.created_at) };
+    const hit = this.db.prepare('SELECT id FROM groups WHERE name = ?').get(trimmed) as any;
+    if (hit) throw new Error(`工作空间名「${trimmed}」已被占用`);
     const created = new Date().toISOString();
     const row = this.db
       .prepare('INSERT INTO groups (name, created_at) VALUES (?, ?) RETURNING id, name, created_at')
       .get(trimmed, created) as any;
     return { id: Number(row.id), name: String(row.name), createdAt: String(row.created_at) };
+  }
+
+  renameGroup(id: number, name: string): RtGroup {
+    const trimmed = String(name || '').trim();
+    if (!trimmed) throw new Error('group 名不能为空');
+    const clash = this.db.prepare('SELECT id FROM groups WHERE name = ? AND id != ?').get(trimmed, id) as any;
+    if (clash) throw new Error(`工作空间名「${trimmed}」已被占用`);
+    this.db.prepare('UPDATE groups SET name = ? WHERE id = ?').run(trimmed, id);
+    return this.groupOf(id)!;
+  }
+
+  /** 删除工作空间：组内还有条目时拒绝（数据展示是唯一价值，误删保护优先）。 */
+  deleteGroup(id: number): void {
+    const n = this.db.prepare('SELECT COUNT(*) AS c FROM entries WHERE group_id = ?').get(id) as any;
+    if (Number(n.c) > 0) throw new Error(`工作空间内还有 ${n.c} 条条目，先清空再删除`);
+    this.db.prepare('DELETE FROM groups WHERE id = ?').run(id);
   }
 
   listGroups(): RtGroup[] {
@@ -140,6 +156,23 @@ export class RtStore {
       )
       .all(...params) as any[];
     return rows.map((r) => this.rowToEntry(r));
+  }
+
+  updateEntry(id: number, patch: { title?: string; text?: string }): RtEntry | null {
+    const cur = this.entryOf(id);
+    if (!cur) return null;
+    const title = patch.title !== undefined ? String(patch.title).trim() : cur.title;
+    const text = patch.text !== undefined ? String(patch.text) : cur.text;
+    if (!title) throw new Error('标题不能为空');
+    this.db.prepare('UPDATE entries SET title = ?, text = ? WHERE id = ?').run(title, text, id);
+    return this.entryOf(id);
+  }
+
+  deleteEntry(id: number): boolean {
+    const hit = this.db.prepare('SELECT id FROM entries WHERE id = ?').get(id) as any;
+    if (!hit) return false;
+    this.db.prepare('DELETE FROM entries WHERE id = ?').run(id);
+    return true;
   }
 
   markDone(id: number, note: string): RtEntry | null {
