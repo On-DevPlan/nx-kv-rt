@@ -1,4 +1,5 @@
 // 看板卡片：标题 + md 摘要 + 图片缩略（点击灯箱预览）+ 元信息 + 行内操作。
+import { useMemo } from 'react';
 import type { RtEntry } from '../shared/types.js';
 import { renderMd } from './md.js';
 
@@ -21,6 +22,8 @@ export default function EntryCard({
   onImport: () => void;
   onReopen: () => void;
 }) {
+  // 大正文/多卡片时避免每次 render 都重新 parse。
+  const html = useMemo(() => (entry.text ? renderMd(entry.text, rtBase) : ''), [entry.text, rtBase]);
   const images = entry.images.map((img) => ({
     ...img,
     src: /^https?:\/\//.test(img.id) ? img.id : `${rtBase}/files/${img.id}`,
@@ -37,10 +40,7 @@ export default function EntryCard({
         <span className="rt-card2-id">#{entry.id}</span>
       </div>
       {entry.status === 'open' && entry.text ? (
-        <div
-          className="rt-card2-body"
-          dangerouslySetInnerHTML={{ __html: renderMd(entry.text, rtBase) }}
-        />
+        <div className="rt-card2-body" dangerouslySetInnerHTML={{ __html: html }} />
       ) : null}
       {entry.status === 'open' && images.length ? (
         <div className="rt-card2-imgs">

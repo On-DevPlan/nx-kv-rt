@@ -274,6 +274,7 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
     <div className="rt-page rt-shell">
       {!status?.authed ? (
         <div className="rt-login">
+          {err ? <div className="rt-error" style={{ position: 'fixed', top: 16, left: '50%', transform: 'translateX(-50%)', zIndex: 9999 }}>{err}</div> : null}
           <div className="rt-login-card">
             <div className="rt-login-title">远程任务</div>
             <p className="rt-login-sub">

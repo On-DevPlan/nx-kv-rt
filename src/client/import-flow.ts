@@ -60,6 +60,9 @@ export async function importRemoteEntry(
     }
   }
 
+  // 暂存图片已挂到本机附件仓，清掉下载目录（失败不影响结果）。
+  void api.rpc('cleanupPrepare', { entryId }).catch(() => undefined);
+
   const queue = queueNameOf(api);
   onStep?.('回填远程完成…');
   let markedDone = false;

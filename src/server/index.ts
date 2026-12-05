@@ -8,7 +8,7 @@
 // 分工：图片下载/远程访问都在这里（node 进程）；任务创建与挂附件由 client 半侧走
 // 宿主 API（createDraft → POST /api/localtasks/attach）——宿主契约要求附件操作
 // 经过宿主附件仓，插件不直接写宿主的表。
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { definePlugin, paramsOf } from 'nx-kv/plugin-sdk';
 import type { PluginContext, EntryView } from 'nx-kv/plugin-sdk';
@@ -284,6 +284,20 @@ export default definePlugin({
       } catch (e) {
         clearOn401(ctx, e);
       }
+    },
+
+    /** 领取完成后的暂存清理：删掉 prepare 落盘的图片目录（失败不影响主流程）。 */
+    async cleanupPrepare(ctx: PluginContext, raw: unknown) {
+      const params = paramsOf(raw);
+      const entryId = Number(params.entryId || 0);
+      if (!entryId) return { ok: false };
+      const dir = rtDownloadDir(readSettings(ctx.storage).groupId, entryId);
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // 清理失败无所谓：只是暂存目录
+      }
+      return { ok: true };
     },
 
     /** md 编辑器贴图：base64 → devctr 图床，返回 /files/<fileId>（相对路径，配合 rtBase 用）。 */
