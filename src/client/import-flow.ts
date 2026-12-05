@@ -29,10 +29,13 @@ export async function importRemoteEntry(
   const prepared = (await api.rpc('prepare', { entryId })) as PreparedEntry;
 
   onStep?.('创建本地任务…');
-  const created = await api.createDraft(
-    { title: prepared.title, body: prepared.body },
-    { status: 'pending' },
-  );
+  // 远程图片改由本地附件承载：先摘掉正文里的图片语法，避免宿主再按 URL 挂一份。
+  let body = prepared.body;
+  if (prepared.images.length) {
+    body = body.replace(/!\[[^\]]*\]\([^)]*\/files\/[^)]*\)/g, '');
+    body = body.replace(/\n{3,}/g, '\n\n').trim();
+  }
+  const created = await api.createDraft({ title: prepared.title, body }, { status: 'pending' });
   if (!created) throw new Error('本地任务创建失败（正文为空或落点无效）');
 
   const failures: string[] = [];

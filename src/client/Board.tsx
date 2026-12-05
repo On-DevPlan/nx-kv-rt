@@ -1,5 +1,5 @@
-// 两列看板（未领取 / 已完成）：@dnd-kit 拖拽流转。
-// 拖到「已完成」= 标记完成；拖回「未领取」= 重新打开。落点由父组件执行并负责失败回滚。
+// 两列看板（待办 / 已完成）：@dnd-kit 拖拽流转。
+// 拖到「已完成」= 标记完成；拖回「待办」= 退回。落点由父组件执行并负责失败回滚。
 import { useState } from 'react';
 import {
   DndContext,
@@ -93,8 +93,11 @@ export default function Board({
 }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const [activeId, setActiveId] = useState<string | null>(null);
-  const open = entries.filter((e) => e.status === 'open');
-  const done = entries.filter((e) => e.status === 'done');
+  // 新的在前：待办按编号倒序，已完成按完成时间倒序（无时间时按编号）。
+  const open = entries.filter((e) => e.status === 'open').sort((a, b) => b.id - a.id);
+  const done = entries
+    .filter((e) => e.status === 'done')
+    .sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || '') || b.id - a.id);
   const active = activeId ? entries.find((e) => `entry-${e.id}-${e.status}` === activeId) : undefined;
 
   function handleStart(e: DragStartEvent) {
@@ -127,10 +130,10 @@ export default function Board({
   return (
     <DndContext sensors={sensors} onDragStart={handleStart} onDragEnd={handleEnd} onDragCancel={() => setActiveId(null)}>
       <div className="rt-board">
-        <Column id="open" title="未领取" count={open.length} empty="拖到这里就是未领取；点「新建任务」发一条">
+        <Column id="open" title="待办" count={open.length} empty="拖到这里就是待办；点「新建任务」发一条">
           {open.map(renderCard)}
         </Column>
-        <Column id="done" title="已完成" count={done.length} empty="领走后会出现在这里（也可直接拖过来）">
+        <Column id="done" title="已完成" count={done.length} empty="完成后会出现在这里（也可直接拖过来）">
           {done.map(renderCard)}
         </Column>
       </div>

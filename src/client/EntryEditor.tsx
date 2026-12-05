@@ -1,6 +1,6 @@
 // 条目编辑弹窗：标题 + vditor（IR 即时渲染，实时预览，贴图直传 rt 附件仓）。
 // 新建与编辑共用；vditor dist 从参考仓库 npm 包 1:1 迁入，运行时按需装载。
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import VditorEditor from './VditorEditor.js';
 
 export interface EntryDraft {
@@ -40,6 +40,17 @@ export default function EntryEditor({
       setSaving(false);
     }
   }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        void save();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   return (
     <div className="rt-modal-mask">

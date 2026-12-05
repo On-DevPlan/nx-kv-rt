@@ -41,6 +41,7 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorBusy, setEditorBusy] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [q, setQ] = useState('');
   const [groupMode, setGroupMode] = useState<'' | 'create' | 'rename' | 'menu'>('');
   const [groupInput, setGroupInput] = useState('');
   const [baseUrlInput, setBaseUrlInput] = useState('');
@@ -237,6 +238,12 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
 
   const currentGroup = (status?.groups || []).find((g) => g.id === status?.groupId);
   const name = displayName(status?.user || '');
+  const keyword = q.trim().toLowerCase();
+  const filtered = keyword
+    ? entries.filter((e) => `${e.title}
+${e.text}
+${e.createdBy}`.toLowerCase().includes(keyword))
+    : entries;
 
   return (
     <div className="rt-page rt-shell">
@@ -298,9 +305,18 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
             >
               <span className="rt-group-badge">{(currentGroup?.name || '—').slice(0, 1)}</span>
               <span className="rt-group-name">{currentGroup?.name || '选择工作空间'}</span>
+              {currentGroup?.members && currentGroup.members > 1 ? (
+                <span className="rt-share-chip">共享 {currentGroup.members} 人</span>
+              ) : null}
               <span className="rt-chevron">⌄</span>
             </button>
             <span style={{ flex: 1 }} />
+            <input
+              className="rt-input rt-search"
+              value={q}
+              placeholder="搜索标题/正文"
+              onChange={(e) => setQ(e.target.value)}
+            />
             <button className="rt-btn rt-btn-primary" onClick={() => setEditor({ mode: 'create' })} disabled={!status.groupId}>
               新建任务
             </button>
@@ -316,7 +332,8 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
                   className={`rt-pop-item${g.id === status.groupId ? ' is-current' : ''}`}
                   onClick={() => { setGroupMode(''); if (g.id !== status.groupId) void switchGroup(g.id); }}
                 >
-                  {g.name}
+                  {g.id === status.groupId ? '✓ ' : ''}{g.name}
+                  {g.members && g.members > 1 ? <span className="rt-pop-meta">共享 · {g.members} 人</span> : null}
                 </button>
               ))}
               <div className="rt-pop-sep" />
@@ -349,10 +366,18 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
 
           <div className="rt-board-wrap">
             {loading && entries.length === 0 ? (
-              <div className="rt-muted" style={{ padding: 24 }}>加载中…</div>
+              <div className="rt-skeleton">
+                <div className="rt-skeleton-line" style={{ width: '32%' }} />
+                <div className="rt-skeleton-line" style={{ width: '64%' }} />
+                <div className="rt-skeleton-line" style={{ width: '48%' }} />
+              </div>
             ) : (
-              <Board
-                entries={entries}
+              <>
+                {keyword && filtered.length === 0 ? (
+                  <div className="rt-noresult">没有匹配「{q.trim()}」的条目</div>
+                ) : null}
+                <Board
+                  entries={filtered}
                 rtBase={status.baseUrl}
                 importing={importing}
                 onPreview={(src, alt) => setLightbox({ src, alt })}
@@ -361,7 +386,8 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
                 onImport={(e) => void importOne(e)}
                 onReopen={(e) => void moveEntry(e, 'open')}
                 onMove={(e, to) => void moveEntry(e, to)}
-              />
+                />
+              </>
             )}
           </div>
         </>

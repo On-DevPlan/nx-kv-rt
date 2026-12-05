@@ -1,14 +1,16 @@
-// nx-kv-rt 的 HTTP 契约类型：远程服务（src/rt）与插件两半（src/plugin）共用。
-// 只放形状，不放实现——rt 面板是 vanilla JS 不 import 这里，改动时两处一起对。
+// 远程数据形状：devctr KV（todo:open / todo:done + 组 + 图床）到插件 UI 的映射类型。
+// 只放形状，不放实现。
 
-/** 工作空间（与 nx-kv 的 group 无强制对应，id 由远程服务分配）。 */
+/** 工作空间（= devctr 组，id 由 devctr 分配）。 */
 export interface RtGroup {
   id: number;
   name: string;
   createdAt: string;
+  /** 组内成员数（devctr 下发；>1 即「共享」）。 */
+  members?: number;
 }
 
-/** 条目里的图片引用（正文外挂；下载走 /images/<id>）。 */
+/** 条目里的图片引用（devctr 图床 fileId；下载走 /files/<id>）。 */
 export interface RtImage {
   id: string;
   name: string;

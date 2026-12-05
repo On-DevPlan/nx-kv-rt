@@ -146,6 +146,7 @@ export class RtClient {
       id: Number(g.id),
       name: String(g.name),
       createdAt: String(g.createdAt || ''),
+      members: Number(g.memberCount || 0) || undefined,
     }));
   }
 
@@ -331,6 +332,14 @@ export class RtClient {
 
   private toEntry(t: any, status: 'open' | 'done'): RtEntry {
     const fileIds: string[] = Array.isArray(t.fileIds) ? t.fileIds.map((f: any) => String(f)) : [];
+    // 图片显示名：优先取正文里 `![alt](/files/<id>)` 的 alt，其次给个短名。
+    const body = String(t.body || t.text || '');
+    const altMap = new Map<string, string>();
+    for (const m of body.matchAll(/!\[([^\]]*)\]\(([^)]+)\)/g)) {
+      const hit = /\/files\/([^)\s]+)/.exec(m[2] || '');
+      if (hit && hit[1]) altMap.set(hit[1], (m[1] || '').trim());
+    }
+    const nameOf = (fid: string): string => altMap.get(fid) || `图片-${fid.slice(0, 6)}`;
     return {
       id: Number(t.id),
       groupId: 0,
@@ -342,7 +351,7 @@ export class RtClient {
       createdAt: String(t.createdAt || ''),
       doneAt: localTime(t.doneAt),
       doneNote: String(t.note || ''),
-      images: fileIds.map((fid) => ({ id: fid, name: fid, contentType: 'image/png', size: 0 })),
+      images: fileIds.map((fid) => ({ id: fid, name: nameOf(fid), contentType: 'image/png', size: 0 })),
     };
   }
 
