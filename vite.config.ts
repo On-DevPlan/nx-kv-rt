@@ -14,7 +14,7 @@ export default defineConfig({
     emptyOutDir: true,
     cssCodeSplit: false,
     lib: {
-      entry: 'src/plugin/client/index.tsx',
+      entry: 'src/client/index.tsx',
       formats: ['iife'],
       name: 'NxkvPluginRt',
       fileName: () => 'client.js',

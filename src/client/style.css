@@ -27,6 +27,8 @@
 .rt-btn:disabled { opacity: 0.5; cursor: default; }
 .rt-btn-primary { background: var(--mdw-accent, #2f6f5e); border-color: var(--mdw-accent, #2f6f5e); color: #fff; }
 .rt-btn-primary:hover { filter: brightness(1.06); background: var(--mdw-accent, #2f6f5e); }
+/* 行内动作按钮：描边小钮（对照任务行操作列），不与页面级主按钮抢权重。 */
+.rt-btn-small { padding: 3px 10px; font-size: 11.5px; border-radius: 6px; flex: none; }
 
 .rt-select, .rt-input {
   font: inherit; font-size: 12.5px; color: var(--ink, #222);

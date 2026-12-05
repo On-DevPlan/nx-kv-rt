@@ -1,7 +1,7 @@
 // 「远程任务」设置页：连接配置 + 登录态 + 查看共享任务 + 切换工作空间。
 import { useCallback, useEffect, useState } from 'react';
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
-import type { RtEntry, RtGroup } from '../../shared/types.js';
+import type { RtEntry, RtGroup } from '../shared/types.js';
 import { importRemoteEntry } from './import-flow.js';
 
 interface Status {
@@ -26,6 +26,13 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
   const [importing, setImporting] = useState(0);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+
+  // 「已连接」提示是瞬态：几秒后淡出，常驻状态只留卡内徽章，不做双重展示。
+  useEffect(() => {
+    if (!msg) return undefined;
+    const t = setTimeout(() => setMsg(''), 4000);
+    return () => clearTimeout(t);
+  }, [msg]);
 
   const loadEntries = useCallback(async (groupId: number, which: 'open' | 'done') => {
     setEntries([]);
@@ -129,14 +136,17 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
             />
           </label>
           <label className="rt-field">
-            <span>接入令牌（远程面板「接入令牌」里签发；{status?.mode === 'dev' || !status ? '远程未配置 OIDC 时面板是本地登录' : '远程面板走 OIDC 统一登录'}）</span>
+            <span>接入令牌</span>
             <input
               className="rt-input"
               type="password"
               value={token}
-              placeholder={status?.hasToken ? '已保存（粘贴新令牌可覆盖）' : 'rtp_…'}
+              placeholder="粘贴远程面板签发的令牌（rtp_…）"
               onChange={(e) => setToken(e.target.value)}
             />
+            <span className="rt-meta">
+              {status?.hasToken ? '已保存令牌；换填新令牌再点「保存并验证」即可覆盖。' : '在远程面板「接入令牌」页签发，只显示一次。'}
+            </span>
           </label>
           <div className="rt-row">
             <button className="rt-btn rt-btn-primary" disabled={!baseUrl || !token} onClick={() => void connect()}>
@@ -151,8 +161,8 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
               打开远程面板
             </button>
           </div>
-          <div className="rt-meta">
-            领取方的完整链路：这里连上远程 → 新建页「远程共享任务…」挑条目 → 图片自动下载挂附件 → 远程条目转 done。
+          <div className="rt-meta" style={{ marginTop: 10 }}>
+            领取方的完整链路：这里连上远程 → 新建页「从远程任务列表创建…」挑条目 → 图片自动下载挂附件 → 远程条目转 done。
           </div>
         </div>
       </div>
@@ -192,7 +202,7 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
                 {e.status === 'done' && e.doneNote ? <div className="rt-done-note">✓ {e.doneNote}</div> : null}
                 {e.status === 'open' ? (
                   <div className="rt-row" style={{ marginTop: 8 }}>
-                    <button className="rt-btn rt-btn-primary" disabled={importing !== 0} onClick={() => void importOne(e.id)}>
+                    <button className="rt-btn rt-btn-small" disabled={importing !== 0} onClick={() => void importOne(e.id)}>
                       {importing === e.id ? '导入中…' : '创建本地任务'}
                     </button>
                   </div>

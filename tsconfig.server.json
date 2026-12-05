@@ -11,5 +11,5 @@
     "emitDeclarationOnly": true,
     "noEmitOnError": true
   },
-  "include": ["src/plugin/server/**/*.ts", "src/shared/**/*.ts"]
+  "include": ["src/server/**/*.ts", "src/shared/**/*.ts"]
 }

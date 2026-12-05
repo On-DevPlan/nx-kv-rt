@@ -12,6 +12,12 @@
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   }
 
+  /** ISO → 「YYYY-MM-DD HH:mm」（与 nx-kv 全站时间口径一致）。 */
+  function fmt(s) {
+    if (!s) return '—';
+    return String(s).slice(0, 16).replace('T', ' ');
+  }
+
   function toast(msg) {
     let el = $('.toast');
     if (!el) {
@@ -57,13 +63,37 @@
       area.innerHTML = `<a class="btn primary" href="/auth/login">OIDC 统一登录</a>`;
     } else {
       area.innerHTML = `
-        <input type="text" id="dev-name" placeholder="本机调试用户名" style="width:150px" />
+        <input type="text" id="dev-name" placeholder="用户名" style="width:130px" />
         <button class="btn primary" id="btn-dev">本地登录</button>`;
       $('#btn-dev').onclick = async () => {
         await api('/api/dev/login', { method: 'POST', body: { name: $('#dev-name').value } });
         location.reload();
       };
     }
+  }
+
+  /** 未登录空态：登录动作内联在视口 1/3 处，不和右上角隔着整个视口宽度。 */
+  function renderLoginAnchor() {
+    if (state.me.mode === 'oidc') {
+      return `<div class="login-anchor"><p class="login-tip">统一登录后即可查看与共享任务。</p>
+        <a class="btn primary" href="/auth/login">OIDC 统一登录</a></div>`;
+    }
+    return `<div class="login-anchor">
+      <p class="login-tip">本机调试模式：填个名字就能进（生产部署走 OIDC 统一登录）。</p>
+      <div class="form-row" style="justify-content:center">
+        <input type="text" id="dev-name2" placeholder="用户名" style="width:180px" />
+        <button class="btn primary" id="btn-dev2">本地登录</button>
+      </div>
+    </div>`;
+  }
+
+  function wireLoginAnchor() {
+    const btn = $('#btn-dev2');
+    if (!btn) return;
+    btn.onclick = async () => {
+      await api('/api/dev/login', { method: 'POST', body: { name: $('#dev-name2').value } });
+      location.reload();
+    };
   }
 
   // ─── 主区 ──────────────────────────────────────────────────────────
@@ -157,7 +187,8 @@
       main.innerHTML = '<div class="empty">加载中…</div>';
     }
     if (!state.me || !state.me.authed) {
-      main.innerHTML = `<div class="empty">先在右上角登录，再看共享任务。</div>`;
+      main.innerHTML = renderLoginAnchor();
+      wireLoginAnchor();
       return;
     }
     if (!state.groups.length) {
@@ -236,7 +267,7 @@
     try {
       const { tokens } = await api('/api/tokens');
       $('#tk-list').innerHTML = tokens.length
-        ? tokens.map((t) => `<div>#${t.id} ${esc(t.name)} · 建立 ${esc(t.createdAt.slice(0, 10))} · 最近使用 ${esc(t.lastUsedAt || '—')}</div>`).join('')
+        ? tokens.map((t) => `<div>#${t.id} ${esc(t.name)} · 建立 ${esc(fmt(t.createdAt))} · 最近使用 ${esc(t.lastUsedAt ? fmt(t.lastUsedAt) : '—')}</div>`).join('')
         : '还没有令牌。插件侧粘贴这里签发的令牌即可连上本服务。';
     } catch {
       $('#tk-list').textContent = '';

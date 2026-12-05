@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { PluginDb } from 'nx-kv/plugin-sdk';
-import type { RtEntry, RtGroup, RtWhoami } from '../../shared/types.js';
+import type { RtEntry, RtGroup, RtWhoami } from '../shared/types.js';
 import { readSettings, type RtSettings } from './store.js';
 
 const TIMEOUT_MS = 20000;

@@ -14,7 +14,7 @@ export default defineConfig({
     target: 'node22',
     minify: false,
     lib: {
-      entry: 'src/plugin/server/index.ts',
+      entry: 'src/server/index.ts',
       formats: ['es'],
       fileName: () => 'index.js',
     },

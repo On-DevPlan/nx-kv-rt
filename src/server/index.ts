@@ -7,7 +7,7 @@ import { definePlugin, paramsOf } from 'nx-kv/plugin-sdk';
 import type { PluginContext, EntryView } from 'nx-kv/plugin-sdk';
 import { migrateStorage, readSettings, writeSettings, STORAGE_VERSION } from './store.js';
 import { rtDownloadDir, RtClient, RtRemoteError } from './remote.js';
-import type { RtEntry } from '../../shared/types.js';
+import type { RtEntry } from '../shared/types.js';
 
 interface PreparedEntry {
   entry: RtEntry;
@@ -33,7 +33,7 @@ export default definePlugin({
       {
         id: 'nx-kv-rt:remote',
         pluginId: 'nx-kv-rt',
-        label: '远程共享任务…',
+        label: '从远程任务列表创建…',
         description: '从远程任务列表里挑一条，搬成本地队列任务（图片自动下载为附件）',
         icon: 'remote',
         kind: 'panel',

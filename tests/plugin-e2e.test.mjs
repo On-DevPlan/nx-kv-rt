@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startRtServer } from '../src/rt/server.js';
 import { sha256Hex } from '../src/rt/store.js';
-import plugin from '../src/plugin/server/index.js';
-import { migrateStorage } from '../src/plugin/server/store.js';
+import plugin from '../src/server/index.js';
+import { migrateStorage } from '../src/server/store.js';
 
 /** PluginDb 的最小实现（宿主在事务里包一层，这里单文件直连即可）。 */
 function fakePluginDb() {

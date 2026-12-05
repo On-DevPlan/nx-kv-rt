@@ -38,7 +38,7 @@
   },
   "exports": {
     "./server": {
-      "types": "./dist/server/index.d.ts",
+      "types": "./dist/server/server/index.d.ts",
       "import": "./dist/server/index.js"
     },
     "./package.json": "./package.json"

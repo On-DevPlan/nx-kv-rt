@@ -1,7 +1,7 @@
 // 新建页中间页：列出当前工作空间的远程未领取条目，选中即搬成本地任务。
 import { useCallback, useEffect, useState } from 'react';
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
-import type { RtEntry, RtGroup } from '../../shared/types.js';
+import type { RtEntry, RtGroup } from '../shared/types.js';
 import { importRemoteEntry } from './import-flow.js';
 
 interface Status {
@@ -141,21 +141,19 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
                 <span className="rt-card-title">{e.title}</span>
                 <span className="rt-badge">#{e.id}</span>
                 {e.images.length ? <span className="rt-badge rt-badge-img">🖼 {e.images.length}</span> : null}
-              </div>
-              <div className="rt-meta">
-                {e.createdBy} · {e.createdAt.slice(0, 16).replace('T', ' ')}
-              </div>
-              {e.text ? <div className="rt-text">{e.text}</div> : null}
-              <div className="rt-card-foot">
+                <span style={{ flex: 1 }} />
                 <button
-                  className="rt-btn rt-btn-primary"
+                  className="rt-btn rt-btn-small"
                   disabled={importing !== 0}
                   onClick={() => void importOne(e.id)}
                 >
                   {importing === e.id ? '导入中…' : '创建本地任务'}
                 </button>
-                <span className="rt-meta">图片 {e.images.length} 张随任务自动挂为附件；领取后远程标记 done</span>
               </div>
+              <div className="rt-meta">
+                {e.createdBy} · {e.createdAt.slice(0, 16).replace('T', ' ')} · 图片 {e.images.length} 张将自动挂为附件，领取后远程标记 done
+              </div>
+              {e.text ? <div className="rt-text">{e.text}</div> : null}
             </div>
           ))}
         </div>
