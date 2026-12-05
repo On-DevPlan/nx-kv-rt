@@ -228,6 +228,13 @@ export class RtClient {
 
   /** 共享条目：todo:open / todo:done 里 topic=「共享任务」的那部分。 */
   async entries(groupId?: number, status?: 'open' | 'done'): Promise<RtEntry[]> {
+    // 只要一列时不做跨列去重，少读一次 KV（也避免另一列读失败牵连本列）。
+    if (status === 'open' || status === 'done') {
+      const list = await this.listRaw(status === 'open' ? 'todo:open' : 'todo:done', groupId);
+      return list
+        .filter((t) => String(t.topic || '') === '共享任务')
+        .map((t) => this.toEntry(t, status));
+    }
     const [open, done] = await Promise.all([
       this.listRaw('todo:open', groupId),
       this.listRaw('todo:done', groupId),
