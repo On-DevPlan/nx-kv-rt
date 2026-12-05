@@ -312,8 +312,10 @@ export class RtClient {
     const task = open.splice(idx, 1)[0]!;
     const done = await this.listRaw('todo:done');
     const moved = { ...task, status: 'done', doneAt: rfcNow(), note: String(note || '') };
-    await this.kvSet('todo:open', open);
+    // 顺序：先写 done 再删 open。反过来一旦第二步失败，条目会在两处都消失；
+    // 这样最坏是短暂重复（两列都可见，可手动清理），不会丢数据。
     await this.kvSet('todo:done', [...done, moved]);
+    await this.kvSet('todo:open', open);
     return this.toEntry(moved, 'done');
   }
 
@@ -325,8 +327,9 @@ export class RtClient {
     const task = done.splice(idx, 1)[0]!;
     const open = await this.listRaw('todo:open');
     const moved = { ...task, status: 'open', doneAt: '', note: '' };
-    await this.kvSet('todo:done', done);
+    // 同理：先写回 open，再从 done 摘掉；最坏是重复，不会丢。
     await this.kvSet('todo:open', [...open, moved]);
+    await this.kvSet('todo:done', done);
     return this.toEntry(moved, 'open');
   }
 
