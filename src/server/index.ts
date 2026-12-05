@@ -78,9 +78,15 @@ export default definePlugin({
     /** 保存连接（设置页）：拿候选配置先试连（whoami + groups），全绿才落库。 */
     async configure(ctx: PluginContext, raw: unknown) {
       const params = paramsOf(raw);
-      const baseUrl = String(params.baseUrl || '').trim().replace(/\/+$/, '');
+      let baseUrl = String(params.baseUrl || '').trim().replace(/\s+/g, '');
+      if (!baseUrl) throw new Error('缺少服务地址');
+      // 裸地址（host:port / localhost / IP）自动补 http://——本机与内网部署的常态写法。
+      if (!/^https?:\/\//i.test(baseUrl)) {
+        if (/^[^/:]+(:\d+)?(\/|$)/.test(baseUrl)) baseUrl = `http://${baseUrl}`;
+        else throw new Error('服务地址要以 http(s):// 开头（例：http://47.x.x.x:8910，或直接填 localhost:8910）');
+      }
+      baseUrl = baseUrl.replace(/\/+$/, '');
       const token = String(params.token || '').trim();
-      if (!/^https?:\/\//.test(baseUrl)) throw new Error('服务地址要以 http(s):// 开头');
       if (!token) throw new Error('缺少接入令牌（远程面板「接入令牌」页签发）');
       const candidate = new RtClient(ctx.storage, { baseUrl, token });
       const who = await candidate.whoami();

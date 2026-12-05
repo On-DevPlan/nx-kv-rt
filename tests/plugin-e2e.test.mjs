@@ -113,6 +113,13 @@ test('插件生命周期：迁移 → 未配置提示 → configure 校验并保
     () => plugin.rpc.configure(ctx, { baseUrl: base, token: 'rtp_bad' }),
     /令牌无效/,
   );
+
+  // 裸地址（无协议前缀）自动按 http 补全；注意不会落库覆盖已保存的好配置。
+  const bare = process.env.RT_BASE_URL.replace(/^https?:\/\//, '');
+  const configuredBare = await plugin.rpc.configure(ctx, { baseUrl: bare, token: pat });
+  assert.equal(configuredBare.ok, true);
+  const stBare = await plugin.rpc.status(ctx);
+  assert.equal(stBare.baseUrl, base);
 });
 
 test('prepare：拉远程条目并把图片落到本地 attachments/rt/<id>/', async () => {
