@@ -365,3 +365,9 @@
 .rt-col-empty:disabled { cursor: default; }
 .rt-drag:active { cursor: grabbing; }
 .rt-card2:active { cursor: grabbing; }
+
+.rt-error-floating {
+  position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+  z-index: 9999; margin: 0; max-width: min(560px, 86vw);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+}
