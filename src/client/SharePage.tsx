@@ -369,7 +369,15 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
             <button className="rt-btn rt-btn-primary" onClick={() => setEditor({ mode: 'create' })} disabled={!status.groupId}>
               新建任务
             </button>
-            <button className="rt-icon-btn" title="刷新" onClick={() => void loadEntries()}>↻</button>
+            <button
+              className="rt-icon-btn"
+              title="刷新"
+              onClick={() => {
+                void loadEntries().then(() => setMsg('已刷新'));
+              }}
+            >
+              ↻
+            </button>
             <button className="rt-btn rt-btn-ghost rt-btn-mini" title="退出登录" onClick={() => void logout()}>退出</button>
           </div>
 

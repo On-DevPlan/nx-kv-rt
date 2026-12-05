@@ -34,7 +34,7 @@ export default function EntryCard({
   // 只有「被领走」这类回执值得展示；看板拖拽产生的空 note 不再渲染。
   const receipt = entry.status === 'done' && entry.doneNote ? entry.doneNote : '';
   return (
-    <article className="rt-card2">
+    <article className="rt-card2" onDoubleClick={onEdit} title="双击编辑">
       <div className="rt-card2-head">
         <h3 className="rt-card2-title">{entry.title}</h3>
         <span className="rt-card2-id">#{entry.id}</span>
