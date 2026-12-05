@@ -48,12 +48,14 @@ function Column({
   count,
   children,
   empty,
+  onCreate,
 }: {
   id: ColumnId;
   title: string;
   count: number;
   children: React.ReactNode;
   empty: string;
+  onCreate?: () => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id });
   return (
@@ -64,7 +66,19 @@ function Column({
         <span className="rt-col-count">{count}</span>
       </header>
       <div className="rt-col-body">
-        {count === 0 ? <div className="rt-col-empty">{empty}</div> : children}
+        {count === 0 ? (
+          <button
+            type="button"
+            className="rt-col-empty"
+            onClick={onCreate}
+            disabled={!onCreate}
+            title={onCreate ? '新建一条任务' : undefined}
+          >
+            {empty}
+          </button>
+        ) : (
+          children
+        )}
       </div>
     </section>
   );
@@ -80,6 +94,7 @@ export default function Board({
   onImport,
   onReopen,
   onMove,
+  onCreate,
 }: {
   entries: RtEntry[];
   rtBase: string;
@@ -90,6 +105,7 @@ export default function Board({
   onImport: (entry: RtEntry) => void;
   onReopen: (entry: RtEntry) => void;
   onMove: (entry: RtEntry, to: ColumnId) => void;
+  onCreate: () => void;
 }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -130,7 +146,7 @@ export default function Board({
   return (
     <DndContext sensors={sensors} onDragStart={handleStart} onDragEnd={handleEnd} onDragCancel={() => setActiveId(null)}>
       <div className="rt-board">
-        <Column id="open" title="待办" count={open.length} empty="拖到这里就是待办；点「新建任务」发一条">
+        <Column id="open" title="待办" count={open.length} empty="＋ 拖到这里是待办，点这里也能新建" onCreate={onCreate}>
           {open.map(renderCard)}
         </Column>
         <Column id="done" title="已完成" count={done.length} empty="完成后会出现在这里（也可直接拖过来）">

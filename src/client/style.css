@@ -348,3 +348,18 @@
 .rt-lightbox-nav:hover { background: rgba(0, 0, 0, 0.55); }
 .rt-lightbox-prev { left: 16px; }
 .rt-lightbox-next { right: 16px; }
+
+/* 无工作空间引导 */
+.rt-onboarding {
+  max-width: 420px; margin: 48px auto; padding: 26px 28px; text-align: center;
+  background: var(--rt-panel); border: 1px dashed var(--rt-border-strong); border-radius: 12px;
+}
+.rt-onboarding-title { font-size: 15px; font-weight: 700; }
+.rt-onboarding-sub { margin: 8px 0 16px; font-size: 12.5px; color: var(--rt-fg2); line-height: 1.7; }
+
+/* 空列可点新建；拖拽时抓手 */
+.rt-col-empty { font: inherit; cursor: pointer; color: var(--rt-fg2); background: transparent; }
+.rt-col-empty:hover { border-color: var(--rt-accent); color: var(--rt-accent); background: var(--rt-accent-soft); }
+.rt-col-empty:disabled { cursor: default; }
+.rt-drag:active { cursor: grabbing; }
+.rt-card2:active { cursor: grabbing; }

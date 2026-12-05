@@ -365,7 +365,18 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
           {msg ? <div className="rt-toast">✓ {msg}</div> : null}
 
           <div className="rt-board-wrap">
-            {loading && entries.length === 0 ? (
+            {!status.groupId && (status.groups || []).length === 0 ? (
+              <div className="rt-onboarding">
+                <div className="rt-onboarding-title">还没有工作空间</div>
+                <p className="rt-onboarding-sub">工作空间就是 devctr 的组：同组的人共享同一份任务清单。</p>
+                <button
+                  className="rt-btn rt-btn-primary"
+                  onClick={() => { setGroupMode('create'); setGroupInput(''); }}
+                >
+                  新建工作空间
+                </button>
+              </div>
+            ) : loading && entries.length === 0 ? (
               <div className="rt-skeleton">
                 <div className="rt-skeleton-line" style={{ width: '32%' }} />
                 <div className="rt-skeleton-line" style={{ width: '64%' }} />
@@ -386,6 +397,7 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
                 onImport={(e) => void importOne(e)}
                 onReopen={(e) => void moveEntry(e, 'open')}
                 onMove={(e, to) => void moveEntry(e, to)}
+                  onCreate={() => setEditor({ mode: 'create' })}
                 />
               </>
             )}
