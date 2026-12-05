@@ -1,0 +1,69 @@
+// 「从远程任务列表创建」的公共导入流：先落本地（建任务 + 逐张挂附件），再标远程完成。
+// 这条顺序沿用 nx-kv 历史版远程导入的刻意设计：反过来一旦本地写失败，任务两头都没了。
+import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
+
+export interface PreparedEntry {
+  entry: { id: number; title: string; text: string; images: Array<{ id: string; name: string }> };
+  images: Array<{ path: string; name: string }>;
+  title: string;
+  body: string;
+}
+
+export interface ImportResult {
+  taskId: number;
+  failures: string[];
+  markedDone: boolean;
+}
+
+/** 本地队列显示名（done note 里写「被哪个队列领走」）。 */
+export function queueNameOf(api: PluginClientApi): string {
+  return String(api.ctx.topic?.name || api.ctx.dirKey || api.ctx.topicKey || '本队列');
+}
+
+export async function importRemoteEntry(
+  api: PluginClientApi,
+  entryId: number,
+  onStep?: (msg: string) => void,
+): Promise<ImportResult> {
+  onStep?.('下载远程图片…');
+  const prepared = (await api.rpc('prepare', { entryId })) as PreparedEntry;
+
+  onStep?.('创建本地任务…');
+  const created = await api.createDraft(
+    { title: prepared.title, body: prepared.body },
+    { status: 'pending' },
+  );
+  if (!created) throw new Error('本地任务创建失败（正文为空或落点无效）');
+
+  const failures: string[] = [];
+  for (const img of prepared.images) {
+    onStep?.(`挂附件 ${img.name}…`);
+    try {
+      const res = await fetch('/api/localtasks/attach', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: created.id, path: img.path, name: img.name, kind: 'image' }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        failures.push(`${img.name}: ${String(data.message || `HTTP ${res.status}`)}`);
+      }
+    } catch (e) {
+      failures.push(`${img.name}: ${String((e as Error)?.message || e)}`);
+    }
+  }
+
+  const queue = queueNameOf(api);
+  onStep?.('回填远程完成…');
+  let markedDone = false;
+  try {
+    await api.rpc('markDone', {
+      entryId,
+      note: `已导入到本地队列「${queue}」#${created.id}${failures.length ? `（${failures.length} 张图片未挂上）` : ''}`,
+    });
+    markedDone = true;
+  } catch {
+    // 远程回填失败不回滚本地任务：条目保持 open，用户可在远程面板手动标 done。
+  }
+  return { taskId: created.id, failures, markedDone };
+}

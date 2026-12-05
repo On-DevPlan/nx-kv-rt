@@ -1,0 +1,92 @@
+// 远程服务客户端：插件 server 半侧 → rt 服务的全部 HTTP 交互（含图片下载落盘）。
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { PluginDb } from 'nx-kv/plugin-sdk';
+import type { RtEntry, RtGroup, RtWhoami } from '../../shared/types.js';
+import { readSettings, type RtSettings } from './store.js';
+
+const TIMEOUT_MS = 20000;
+
+export class RtRemoteError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+export class RtClient {
+  readonly settings: RtSettings;
+
+  /** overrides 用于「保存前先拿候选配置试连」——不落库就能校验。 */
+  constructor(db: PluginDb, overrides: Partial<RtSettings> = {}) {
+    this.settings = { ...readSettings(db), ...overrides };
+  }
+
+  get configured(): boolean {
+    return !!(this.settings.baseUrl && this.settings.token);
+  }
+
+  private async call<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+    if (!this.configured) {
+      throw new RtRemoteError(0, '还没配置远程服务（服务地址 + 接入令牌），先到「远程任务」设置页连上');
+    }
+    const headers: Record<string, string> = { authorization: `Bearer ${this.settings.token}` };
+    let body: string | undefined;
+    if (init?.json !== undefined) {
+      headers['content-type'] = 'application/json';
+      body = JSON.stringify(init.json);
+    }
+    const method = init?.method || (body !== undefined ? 'POST' : 'GET');
+    let res: Response;
+    try {
+      res = await fetch(this.settings.baseUrl + path, { ...init, method, headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    } catch (e) {
+      throw new RtRemoteError(0, `连不上远程服务 ${this.settings.baseUrl}: ${String((e as Error)?.message || e)}`);
+    }
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new RtRemoteError(res.status, String(data.message || `HTTP ${res.status}`));
+    }
+    return data as T;
+  }
+
+  whoami(): Promise<RtWhoami> {
+    return this.call<RtWhoami>('/api/whoami');
+  }
+
+  groups(): Promise<RtGroup[]> {
+    return this.call<{ groups: RtGroup[] }>('/api/groups').then((d) => d.groups);
+  }
+
+  entries(groupId: number, status?: 'open' | 'done'): Promise<RtEntry[]> {
+    const q = new URLSearchParams({ groupId: String(groupId) });
+    if (status) q.set('status', status);
+    return this.call<{ entries: RtEntry[] }>(`/api/entries?${q}`).then((d) => d.entries);
+  }
+
+  markDone(entryId: number, note: string): Promise<RtEntry> {
+    return this.call<{ entry: RtEntry }>(`/api/entries/${entryId}/done`, { json: { note } }).then((d) => d.entry);
+  }
+
+  /** 下载一张远程图片到本地，返回落盘绝对路径。 */
+  async downloadImage(entry: RtEntry, image: { id: string; name: string }, index: number): Promise<string> {
+    const dir = rtDownloadDir(entry.id);
+    mkdirSync(dir, { recursive: true });
+    const res = await fetch(`${this.settings.baseUrl}/images/${encodeURIComponent(image.id)}`, {
+      headers: { authorization: `Bearer ${this.settings.token}` },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) throw new RtRemoteError(res.status, `图片 ${image.name} 下载失败（HTTP ${res.status}）`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    const safe = image.name.replace(/[\\/:*?"<>|\r\n]/g, '_') || 'image.png';
+    const path = join(dir, `${index + 1}-${safe}`);
+    writeFileSync(path, buf);
+    return path;
+  }
+}
+
+/** 图片落本地的目录：nx-kv 附件仓旁边留一个 rt 子目录（localtask attach --path 从这里取）。 */
+export function rtDownloadDir(entryId: number): string {
+  const home = process.env.NX_KV_HOME || join(homedir(), '.nx-kv');
+  return join(home, 'attachments', 'rt', String(entryId));
+}
