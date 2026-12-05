@@ -1,4 +1,12 @@
-// 远程服务客户端：插件 server 半侧 → rt 服务的全部 HTTP 交互（含图片下载落盘）。
+// 远程层：devctr 后端的 KV 模块（47.110.80.47:8988），不做任何本地服务。
+//
+// 口径（对齐 devctr 契约与快照期 todo 模块的硬约定）：
+// · 信封 HTTP 恒 200，成败看 body.code（0 = 成功）；鉴权 Bearer devctr JWT。
+// · 共享条目住在 KV 的 todo:open / todo:done 里，主题固定「共享任务」，
+//   与个人清单共存于同一份 todo 数据（Flutter 端/旧客户端零成本可见）。
+// · id 分配扫「待办 + 冻结」；topic 写入与 todo:topics 联动（先主数据后辅助）。
+// · 登录 = OIDC 统一登录（goah）→ 授权码 POST 给 devctr 换本系统 JWT；
+//   JWT 过期/失效一律清登录态回登录按钮。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -14,13 +22,71 @@ export class RtRemoteError extends Error {
   }
 }
 
+export interface DevctrOidcConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  redirectUri: string;
+  scopes: string[];
+  authorizationEndpoint: string;
+  endSessionEndpoint: string;
+  idpAvailable: boolean;
+  idpError?: string;
+}
+
+/** 发起统一登录所需的公开参数（devctr 下发，插件不硬编码 issuer/client_id）。 */
+export async function oidcConfigOf(baseUrl: string): Promise<DevctrOidcConfig> {
+  const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/v1/user/oidc/config`, {
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new RtRemoteError(res.status, `OIDC 配置获取失败（HTTP ${res.status}）`);
+  const envelope = (await res.json()) as { code?: number; data?: DevctrOidcConfig };
+  if (envelope.code !== 0 || !envelope.data) throw new RtRemoteError(res.status, 'OIDC 配置响应异常');
+  return envelope.data;
+}
+
+export interface DevctrIdentity {
+  token: string;
+  userId: number;
+  /** 展示名：昵称 > 用户名 > 邮箱。 */
+  user: string;
+}
+
+/** 授权码 → devctr 本系统 JWT（由 devctr 完成与 goah 的令牌交换）。 */
+export async function exchangeByDevctr(input: {
+  baseUrl: string;
+  code: string;
+  codeVerifier: string;
+  redirectUri: string;
+}): Promise<DevctrIdentity> {
+  const res = await fetch(`${input.baseUrl.replace(/\/+$/, '')}/api/v1/user/oidc/callback`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: input.code, codeVerifier: input.codeVerifier, redirectUri: input.redirectUri }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const envelope = (await res.json().catch(() => ({}))) as {
+    code?: number;
+    message?: string;
+    data?: { token?: string; userId?: number; nickname?: string; username?: string; email?: string };
+  };
+  if (!res.ok || envelope.code !== 0 || !envelope.data?.token) {
+    throw new RtRemoteError(res.status, String(envelope.message || `OIDC 换 JWT 失败（HTTP ${res.status}）`));
+  }
+  const d = envelope.data!;
+  return {
+    token: d.token!,
+    userId: Number(d.userId || 0),
+    user: String(d.nickname || d.username || d.email || `用户${d.userId}`),
+  };
+}
+
 export class RtClient {
   readonly settings: RtSettings;
 
   /** overrides 用于「保存前先拿候选配置试连」——不落库就能校验。 */
   constructor(db: PluginDb, overrides: Partial<RtSettings> = {}) {
     const base = readSettings(db);
-    // 服务地址留空时用写死的默认地址（装上就能用，不必先填地址）。
     this.settings = { ...base, baseUrl: effectiveBaseUrl(base), ...overrides };
   }
 
@@ -28,98 +94,276 @@ export class RtClient {
     return !!this.settings.token;
   }
 
-  private async call<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
-    if (!this.settings.token) {
-      throw new RtRemoteError(401, '还没登录（点「OIDC 统一登录」）');
-    }
+  /** devctr 信封调用：HTTP 恒 200（网关类 4xx/5xx 除外），成败看 code。 */
+  private async call<T>(path: string, init?: RequestInit & { json?: unknown; form?: FormData }): Promise<T> {
+    if (!this.settings.token) throw new RtRemoteError(401, '还没登录（点「OIDC 统一登录」）');
     const headers: Record<string, string> = { authorization: `Bearer ${this.settings.token}` };
-    let body: string | undefined;
-    if (init?.json !== undefined) {
+    let body: string | FormData | undefined;
+    if (init?.form) {
+      body = init.form; // multipart 的 content-type（含 boundary）交给 fetch 生成
+    } else if (init?.json !== undefined) {
       headers['content-type'] = 'application/json';
       body = JSON.stringify(init.json);
     }
     const method = init?.method || (body !== undefined ? 'POST' : 'GET');
     let res: Response;
     try {
-      res = await fetch(this.settings.baseUrl + path, { ...init, method, headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      res = await fetch(this.settings.baseUrl + path, {
+        ...init,
+        method,
+        headers,
+        body,
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
     } catch (e) {
       throw new RtRemoteError(0, `连不上远程服务 ${this.settings.baseUrl}: ${String((e as Error)?.message || e)}`);
     }
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
-      throw new RtRemoteError(res.status, String(data.message || `HTTP ${res.status}`));
+    const envelope = (await res.json().catch(() => ({}))) as { code?: number; message?: string; data?: unknown };
+    const code = envelope.code ?? res.status;
+    if (code !== 0) {
+      throw new RtRemoteError(code === 401 || res.status === 401 ? 401 : code, String(envelope.message || `后端 code=${code}`));
     }
-    return data as T;
+    return (envelope.data ?? null) as T;
   }
 
-  whoami(): Promise<RtWhoami> {
-    return this.call<RtWhoami>('/api/whoami');
+  // ─── 身份 ─────────────────────────────────────────────────────────
+
+  async whoami(): Promise<RtWhoami> {
+    const info = (await this.call<Record<string, unknown>>('/api/v1/user/info')) as Record<string, unknown>;
+    return {
+      mode: 'oidc',
+      authed: true,
+      user: String(info.nickname || info.username || info.email || this.settings.user || ''),
+      via: 'token',
+    };
   }
 
-  groups(): Promise<RtGroup[]> {
-    return this.call<{ groups: RtGroup[] }>('/api/groups').then((d) => d.groups);
+  // ─── 工作空间（devctr 组，服务端本就支持 CRUD）────────────────────
+
+  async groups(): Promise<RtGroup[]> {
+    const d = await this.call<{ groups: Array<Record<string, unknown>> }>('/api/v1/groups');
+    return (d.groups || []).map((g) => ({
+      id: Number(g.id),
+      name: String(g.name),
+      createdAt: String(g.createdAt || ''),
+    }));
   }
 
-  entries(groupId: number, status?: 'open' | 'done'): Promise<RtEntry[]> {
-    const q = new URLSearchParams({ groupId: String(groupId) });
-    if (status) q.set('status', status);
-    return this.call<{ entries: RtEntry[] }>(`/api/entries?${q}`).then((d) => d.entries);
+  async createGroup(name: string): Promise<RtGroup> {
+    const d = await this.call<{ group: Record<string, unknown> }>('/api/v1/groups', { json: { name } });
+    const g = (d.group || {}) as Record<string, unknown>;
+    return { id: Number(g.id), name: String(g.name || name), createdAt: String(g.createdAt || '') };
   }
 
-  createGroup(name: string): Promise<RtGroup> {
-    return this.call<{ group: RtGroup }>('/api/groups', { json: { name } }).then((d) => d.group);
+  async renameGroup(groupId: number, name: string): Promise<RtGroup> {
+    const d = await this.call<{ group?: Record<string, unknown> }>(`/api/v1/groups/${groupId}`, {
+      method: 'PATCH',
+      json: { name },
+    });
+    const g = (d.group || { id: groupId, name }) as Record<string, unknown>;
+    return { id: Number(g.id || groupId), name: String(g.name || name), createdAt: String(g.createdAt || '') };
   }
 
-  renameGroup(groupId: number, name: string): Promise<RtGroup> {
-    return this.call<{ group: RtGroup }>(`/api/groups/${groupId}`, { method: 'PUT', json: { name } }).then((d) => d.group);
+  async deleteGroup(groupId: number): Promise<void> {
+    await this.call<unknown>(`/api/v1/groups/${groupId}`, { method: 'DELETE' });
   }
 
-  deleteGroup(groupId: number): Promise<void> {
-    return this.call<{ ok: boolean }>(`/api/groups/${groupId}`, { method: 'DELETE' }).then(() => undefined);
+  // ─── todo KV 数据层（共享条目，主题固定「共享任务」）──────────────
+
+  private async kvGet(key: string): Promise<unknown | null> {
+    const d = await this.call<{ value?: string } | null>(`/api/v1/kv/${encodeURIComponent(key)}`);
+    if (!d || d.value === undefined || d.value === null) return null;
+    try {
+      return JSON.parse(String(d.value));
+    } catch {
+      return String(d.value);
+    }
   }
 
+  private kvSet(key: string, value: unknown): Promise<void> {
+    return this.call<{ message?: string }>('/api/v1/kv', { json: { key, value: JSON.stringify(value) } }).then(
+      () => undefined,
+    );
+  }
+
+  private async listRaw(key: string): Promise<any[]> {
+    const v = await this.kvGet(key);
+    return Array.isArray(v) ? (v as any[]) : [];
+  }
+
+  /** 共享条目：todo:open / todo:done 里 topic=「共享任务」的那部分。 */
+  async entries(groupId: number, status?: 'open' | 'done'): Promise<RtEntry[]> {
+    void groupId;
+    const [open, done] = await Promise.all([this.listRaw('todo:open'), this.listRaw('todo:done')]);
+    const pick = (list: any[], st: 'open' | 'done') =>
+      list
+        .filter((t) => String(t.topic || '') === '共享任务')
+        .map((t) => this.toEntry(t, st));
+    if (status === 'open') return pick(open, 'open');
+    if (status === 'done') return pick(done, 'done');
+    return [...pick(open, 'open'), ...pick(done, 'done')];
+  }
+
+  /** 新建：todo:open 追加（id 扫 open+freeze；共享主题缺省补进 todo:topics）。 */
+  async addEntry(input: {
+    groupId: number;
+    title: string;
+    text: string;
+    createdBy: string;
+    fileIds?: string[];
+  }): Promise<RtEntry> {
+    void input.groupId;
+    const open = await this.listRaw('todo:open');
+    const freeze = await this.listRaw('todo:freeze');
+    const maxId = Math.max(0, ...[...open, ...freeze].map((t) => Number(t.id) || 0));
+    const body = input.text || input.title;
+    const task = {
+      id: maxId + 1,
+      topic: '共享任务',
+      // 兼容旧客户端（它们只认 text）；我们自己的列表用 title/body 富字段。
+      text: `【${input.title}】${body ? '\n\n' + body : ''}`,
+      title: input.title,
+      createdAt: dartNow(),
+      doneAt: '',
+      note: '',
+      frozenAt: '',
+      createdBy: input.createdBy,
+      fileIds: input.fileIds || [],
+    };
+    await this.kvSet('todo:open', [...open, task]);
+    // 契约：主数据成功后才补 topics（失败只影响候选展示，条目本身不丢）。
+    try {
+      const topics = await this.listRaw('todo:topics');
+      if (!topics.map((t) => String(t.name ?? t)).includes('共享任务')) {
+        await this.kvSet('todo:topics', [...topics, '共享任务']);
+      }
+    } catch {
+      // topics 写失败不回滚主数据
+    }
+    return this.toEntry(task, 'open');
+  }
+
+  /** 编辑：只改 open 里 ours 的 title/body/text。 */
   saveEntry(input: { entryId?: number; groupId: number; title: string; text: string }): Promise<RtEntry> {
+    // 条目引用的图片 = 正文里 /files/<id> 的出现（贴图通道写入的绝对地址）。
+    const fileIds = Array.from(input.text.matchAll(/\/files\/([\w.-]+)/g)).map((m) => m[1]!);
     if (input.entryId) {
-      const patch: Record<string, string> = {};
-      if (input.title !== undefined) patch.title = input.title;
-      if (input.text !== undefined) patch.text = input.text;
-      return this.call<{ entry: RtEntry }>(`/api/entries/${input.entryId}`, { method: 'PATCH', json: patch }).then((d) => d.entry);
+      return this.updateEntry(input.entryId, { title: input.title, text: input.text, fileIds }).then((r) => {
+        if (!r) throw new RtRemoteError(404, `远程条目 #${input.entryId} 不存在`);
+        return r;
+      });
     }
-    return this.call<{ entry: RtEntry }>('/api/entries', {
-      json: { groupId: input.groupId, title: input.title, text: input.text },
-    }).then((d) => d.entry);
+    return this.addEntry({
+      groupId: input.groupId,
+      title: input.title,
+      text: input.text,
+      createdBy: 'shared',
+      fileIds,
+    });
   }
 
-  deleteEntry(entryId: number): Promise<void> {
-    return this.call<{ ok: boolean }>(`/api/entries/${entryId}`, { method: 'DELETE' }).then(() => undefined);
+  async deleteEntry(id: number): Promise<boolean> {
+    return this.removeEntry(id);
   }
 
-  uploadImage(input: { name: string; contentType: string; dataB64: string }): Promise<{ id: string; name: string }> {
-    return this.call<{ image: { id: string; name: string } }>('/api/images', { json: input }).then((d) => d.image);
+  async updateEntry(id: number, patch: { title?: string; text?: string; fileIds?: string[] }): Promise<RtEntry | null> {
+    const open = await this.listRaw('todo:open');
+    const idx = open.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+    if (idx < 0) return null;
+    const cur = open[idx]!;
+    const title = patch.title !== undefined ? String(patch.title).trim() : String(cur.title ?? cur.text ?? '');
+    const body = patch.text !== undefined ? String(patch.text) : String(cur.body ?? '');
+    if (!title) throw new RtRemoteError(400, '标题不能为空');
+    open[idx] = { ...cur, title, body, text: `【${title}】${body ? '\n\n' + body : ''}` };
+    await this.kvSet('todo:open', open);
+    return this.toEntry(open[idx], 'open');
   }
 
-  markDone(entryId: number, note: string): Promise<RtEntry> {
-    return this.call<{ entry: RtEntry }>(`/api/entries/${entryId}/done`, { json: { note } }).then((d) => d.entry);
+  /** 删除：从 todo:open 移除。 */
+  async removeEntry(id: number): Promise<boolean> {
+    const open = await this.listRaw('todo:open');
+    const idx = open.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+    if (idx < 0) return false;
+    open.splice(idx, 1);
+    await this.kvSet('todo:open', open);
+    return true;
   }
 
-  /** 下载一张远程图片到本地，返回落盘绝对路径。 */
-  async downloadImage(entry: RtEntry, image: { id: string; name: string }, index: number): Promise<string> {
-    const dir = rtDownloadDir(entry.id);
-    mkdirSync(dir, { recursive: true });
-    const res = await fetch(`${this.settings.baseUrl}/images/${encodeURIComponent(image.id)}`, {
+  /** 领取回填：open → done（doneAt + note 写明被哪个队列领走）。 */
+  async markDone(id: number, note: string): Promise<RtEntry | null> {
+    const open = await this.listRaw('todo:open');
+    const idx = open.findIndex((t) => Number(t.id) === id && String(t.topic || '') === '共享任务');
+    if (idx < 0) return null;
+    const task = open.splice(idx, 1)[0]!;
+    const done = await this.listRaw('todo:done');
+    const moved = { ...task, status: 'done', doneAt: rfcNow(), note: String(note || '') };
+    await this.kvSet('todo:open', open);
+    await this.kvSet('todo:done', [...done, moved]);
+    return this.toEntry(moved, 'done');
+  }
+
+  private toEntry(t: any, status: 'open' | 'done'): RtEntry {
+    const fileIds: string[] = Array.isArray(t.fileIds) ? t.fileIds.map((f: any) => String(f)) : [];
+    return {
+      id: Number(t.id),
+      groupId: 0,
+      topic: String(t.topic || '共享任务'),
+      title: String(t.title || t.text || ''),
+      text: String(t.body || t.text || ''),
+      status,
+      createdBy: String(t.createdBy || ''),
+      createdAt: String(t.createdAt || ''),
+      doneAt: String(t.doneAt || ''),
+      doneNote: String(t.note || ''),
+      images: fileIds.map((fid) => ({ id: fid, name: fid, contentType: 'image/png', size: 0 })),
+    };
+  }
+
+  // ─── 图床（条目配图）───────────────────────────────────────────────
+
+  /** 上传图片（multipart，进当前用户的文件空间），返回 fileId。 */
+  async uploadImage(input: {
+    name: string;
+    contentType: string;
+    buffer: Buffer;
+    groupId: number;
+  }): Promise<{ fileId: string }> {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(input.buffer)], { type: input.contentType }), input.name);
+    form.append('accessLevel', 'public');
+    if (input.groupId) form.append('groupId', String(input.groupId));
+    const d = (await this.call<Record<string, unknown>>('/api/v1/files', { form } as RequestInit & { form: FormData })) as any;
+    const fileId = String(d?.fileId || d?.id || '');
+    if (!fileId) throw new RtRemoteError(0, '上传响应缺少 fileId');
+    return { fileId };
+  }
+
+  /** 下载图片字节（prepare 时落到本地附件目录）。 */
+  async downloadImage(fileId: string): Promise<Buffer> {
+    const res = await fetch(`${this.settings.baseUrl}/files/${encodeURIComponent(fileId)}`, {
       headers: { authorization: `Bearer ${this.settings.token}` },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!res.ok) throw new RtRemoteError(res.status, `图片 ${image.name} 下载失败（HTTP ${res.status}）`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    const safe = image.name.replace(/[\\/:*?"<>|\r\n]/g, '_') || 'image.png';
-    const path = join(dir, `${index + 1}-${safe}`);
-    writeFileSync(path, buf);
-    return path;
+    if (!res.ok) throw new RtRemoteError(res.status, `图片 ${fileId} 下载失败（HTTP ${res.status}）`);
+    return Buffer.from(await res.arrayBuffer());
   }
 }
 
-/** 图片落本地的目录：nx-kv 附件仓旁边留一个 rt 子目录（localtask attach --path 从这里取）。 */
+/** Dart toIso8601String 风格时间（沿用快照期 todo 数据口径，不要统一改掉）。 */
+function dartNow(d = new Date()): string {
+  const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+    `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
+    `.${pad(d.getMilliseconds(), 3)}000`
+  );
+}
+
+function rfcNow(d = new Date()): string {
+  return d.toISOString();
+}
+
+/** 图片落本地的目录：nx-kv 附件仓旁留 rt 子目录（localtask attach --path 从这里取）。 */
 export function rtDownloadDir(entryId: number): string {
   const home = process.env.NX_KV_HOME || join(homedir(), '.nx-kv');
   return join(home, 'attachments', 'rt', String(entryId));

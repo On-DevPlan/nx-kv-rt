@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
+### Changed（Breaking）
+
+- **架构重构：删除内置远程服务（`nx-kv-rt serve`）**。远程就是 **devctr 后端的 KV 模块**
+  （`http://47.110.80.47:8988`，默认地址写死）：组 CRUD、KV 读写、图床全部用现成接口，
+  不再自建服务、不再有 PAT 令牌体系。
+- **登录改走 devctr 的 OIDC 接入**：插件拉起 goah 统一登录（client/id 由 devctr
+  `GET /api/v1/user/oidc/config` 下发），授权码交给 devctr `POST /api/v1/user/oidc/callback`
+  换本系统 JWT，之后全部 API 调用 Bearer 这个 JWT。
+- **共享条目落 devctr KV**：`todo:open` / `todo:done` 里 topic=「共享任务」的条目，
+  与个人清单共存（旧 Flutter 客户端零成本可见）；id 扫 open+freeze 分配、topic 写
+  `todo:topics`、先主数据后辅助——沿用既有数据口径。
+- 图片走 devctr 图床（`POST /api/v1/files` 上传、`/files/<id>` 访问），不再是 KV 值内嵌。
+
+### Added
+
+- 工作空间 = devctr 组：新建 / 重命名 / 删除 / 切换全部直连组接口。
+- 条目编辑（title + md 正文），保存时自动从正文提取 `/files/<id>` 作为条目图片。
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

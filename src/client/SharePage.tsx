@@ -90,7 +90,7 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
       contentType: file.type || 'image/png',
       dataB64,
     })) as { image: { id: string } };
-    return `${status?.baseUrl || ''}/images/${r.image.id}`;
+    return `${status?.baseUrl || ''}/files/${r.image.id}`;
   }, [api, status?.baseUrl]);
 
   async function switchTab(which: 'open' | 'done') {
