@@ -95,6 +95,7 @@ export default function Board({
   onReopen,
   onMove,
   onCreate,
+  canClaim,
 }: {
   entries: RtEntry[];
   rtBase: string;
@@ -106,6 +107,7 @@ export default function Board({
   onReopen: (entry: RtEntry) => void;
   onMove: (entry: RtEntry, to: ColumnId) => void;
   onCreate: () => void;
+  canClaim: boolean;
 }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -139,6 +141,7 @@ export default function Board({
         onDelete={() => onDelete(entry)}
         onImport={() => onImport(entry)}
         onReopen={() => onReopen(entry)}
+        canClaim={canClaim}
       />
     </DraggableCard>
   );
@@ -165,6 +168,7 @@ export default function Board({
               onDelete={() => undefined}
               onImport={() => undefined}
               onReopen={() => undefined}
+              canClaim={false}
             />
           </div>
         ) : null}

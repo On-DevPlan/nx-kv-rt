@@ -405,7 +405,11 @@ export class RtClient {
   }
 
   private toEntry(t: any, status: 'open' | 'done'): RtEntry {
-    const body = t.body !== undefined && t.body !== null ? String(t.body) : String(t.text || '');
+    let body = t.body !== undefined && t.body !== null ? String(t.body) : String(t.text || '');
+    // 旧数据常把标题嵌在正文开头（【标题】+空行+正文）：title 已有就去掉这段重复。
+    const titleRaw = String(t.title || '');
+    const prefix = titleRaw ? `【${titleRaw}】` : '';
+    if (prefix && body.startsWith(prefix)) body = body.slice(prefix.length).replace(/^\s+/, '');
     // 图片清单：优先用 fileIds；旧客户端只在正文嵌 /files/<id> 时从正文兜底提取。
     const bodyIds = Array.from(body.matchAll(/\/files\/([\w.-]+)/g)).map((m) => m[1]!);
     const fileIds: string[] = Array.isArray(t.fileIds) && t.fileIds.length

@@ -229,7 +229,9 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
       else await api.rpc('reopenEntry', { entryId: entry.id });
       await loadEntries();
     } catch (e) {
-      setErr(String((e as Error)?.message || e));
+      const msg = String((e as Error)?.message || e);
+      // 旧 serve 未重启时 RPC 可能不存在：给出可执行提示。
+      setErr(/没有 RPC 方法/.test(msg) ? `${msg}（请重启 nx-kv serve 加载新版插件）` : msg);
       await loadEntries();
     }
   }
@@ -263,6 +265,11 @@ export default function SharePage({ api }: { api: PluginClientApi }) {
 
   const currentGroup = (status?.groups || []).find((g) => g.id === status?.groupId);
   const name = displayName(status?.user || '');
+  // 只有「新建页 → 从远程任务列表创建」的入口才知道任务落到哪个 topic；
+  // 设置页只做管理，不显示领取按钮。
+  const canClaim =
+    api.entry?.id === 'nx-kv-rt:remote' ||
+    (typeof window !== 'undefined' && window.location.hash.includes('/plugin/nx-kv-rt/remote'));
   const keyword = q.trim().toLowerCase();
   const filtered = keyword
     ? entries.filter((e) => `${e.title}
@@ -438,6 +445,7 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
                 onReopen={(e) => void moveEntry(e, 'open')}
                 onMove={(e, to) => void moveEntry(e, to)}
                   onCreate={() => setEditor({ mode: 'create' })}
+                canClaim={canClaim}
                 />
               </>
             )}

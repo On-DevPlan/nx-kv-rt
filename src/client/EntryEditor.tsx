@@ -92,7 +92,7 @@ export default function EntryEditor({
         <VditorEditor
           initialValue={initialText}
           uploadImage={uploadImage}
-          height={300}
+          height={460}
           onReady={(getValue) => {
             getValueRef.current = getValue;
           }}
