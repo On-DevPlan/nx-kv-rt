@@ -408,6 +408,11 @@ ${e.createdBy}`.toLowerCase().includes(keyword))
             </div>
           ) : null}
 
+          {canClaim ? (
+            <div className="rt-mode-bar">
+              从远程任务列表创建：展开挑一条 → 「领取到本机」会把它搬进当前本地队列并挂上图片附件。
+            </div>
+          ) : null}
           {err ? <div className="rt-error">{err}</div> : null}
           {msg ? <div className="rt-toast">✓ {msg}</div> : null}
 

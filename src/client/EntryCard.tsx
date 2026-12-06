@@ -103,7 +103,7 @@ export default function EntryCard({
         {entry.status === 'open' ? (
           <>
             {canClaim ? (
-              <button className="rt-card2-act" onClick={onImport} disabled={importing}>
+              <button className="rt-card2-act rt-card2-act-primary" onClick={onImport} disabled={importing}>
                 {importing ? '导入中…' : '领取到本机'}
               </button>
             ) : null}
