@@ -400,3 +400,50 @@
   margin: 0 16px 8px; padding: 7px 12px; border-radius: 8px; font-size: 12px;
   background: var(--rt-accent-soft); color: var(--rt-accent); border: 1px solid #cfe3da;
 }
+
+/* ── 新建页中间页（独立实现：只列待办 + filter）────────── */
+.rt-picker { gap: 10px; }
+.rt-picker-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 16px; background: var(--rt-panel); border-bottom: 1px solid var(--rt-border);
+}
+.rt-picker-search { width: 280px; }
+.rt-picker-count { font-size: 11.5px; color: var(--rt-fg3); }
+.rt-picker-hint {
+  margin: 0 16px; padding: 7px 12px; border-radius: 8px; font-size: 12px;
+  background: var(--rt-accent-soft); color: var(--rt-accent); border: 1px solid #cfe3da;
+}
+.rt-picker-empty {
+  margin: 14px 16px; padding: 26px; text-align: center; font-size: 12px; color: var(--rt-fg3);
+  border: 1px dashed var(--rt-border-strong); border-radius: 10px;
+}
+.rt-picker-list {
+  margin: 0 16px 16px; background: var(--rt-panel); border: 1px solid var(--rt-border);
+  border-radius: 10px; overflow: hidden;
+}
+.rt-pick {
+  display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px;
+  border-bottom: 1px solid var(--rt-border);
+}
+.rt-pick:last-child { border-bottom: 0; }
+.rt-pick:hover { background: #fcfcfd; }
+.rt-pick-toggle {
+  flex: none; width: 18px; height: 18px; margin-top: 1px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--rt-fg3); cursor: pointer; line-height: 1;
+}
+.rt-pick-toggle:hover:not(:disabled) { background: var(--rt-hover); color: var(--rt-fg); }
+.rt-pick-toggle:disabled { opacity: 0.35; cursor: default; }
+.rt-pick-main { flex: 1; min-width: 0; }
+.rt-pick-title-row { display: flex; align-items: baseline; gap: 6px; }
+.rt-pick-title {
+  font-size: 13px; font-weight: 600; color: var(--rt-fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rt-pick-body {
+  margin-top: 6px; font-size: 12px; line-height: 1.65; color: var(--rt-fg2);
+  max-height: 200px; overflow: auto;
+}
+.rt-pick-body img { max-width: 100%; max-height: 180px; border-radius: 6px; }
+.rt-pick-body p { margin: 2px 0; }
+.rt-pick-body pre { background: var(--rt-hover); border-radius: 6px; padding: 6px 8px; overflow: auto; }
+.rt-pick .rt-btn { flex: none; margin-top: 1px; }
