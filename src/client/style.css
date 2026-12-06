@@ -159,7 +159,7 @@
   margin-top: 4px; font-size: 12px; line-height: 1.65; color: var(--rt-fg2);
   display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
 }
-.rt-card2-body img { max-width: 100%; border-radius: 6px; }
+.rt-card2-body img { max-width: 100%; max-height: 240px; width: auto; border-radius: 6px; object-fit: contain; }
 .rt-card2-body h1, .rt-card2-body h2, .rt-card2-body h3 { font-size: 13px; margin: 2px 0; }
 .rt-card2-body p { margin: 2px 0; }
 .rt-card2-body pre { background: var(--rt-hover); border-radius: 6px; padding: 6px 8px; overflow: auto; }
