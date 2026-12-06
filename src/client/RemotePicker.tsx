@@ -182,7 +182,7 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
               <div className="rt-pick-main">
                 <div className="rt-pick-title-row">
                   <span className="rt-pick-title">{e.title}</span>
-                  {e.images.length ? <span className="rt-card2-imgcount">🖼 {e.images.length}</span> : null}
+                  {e.images.length ? <span className="rt-card2-imgcount">图 {e.images.length}</span> : null}
                   <span className="rt-card2-id">#{e.id}</span>
                 </div>
                 <div className="rt-card2-meta">

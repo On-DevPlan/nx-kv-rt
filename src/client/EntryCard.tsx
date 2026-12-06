@@ -59,7 +59,7 @@ export default function EntryCard({
         <h3 className="rt-card2-title" onClick={() => hasDetail && setOpen((v) => !v)} onDoubleClick={onEdit}>
           {entry.title}
         </h3>
-        {images.length ? <span className="rt-card2-imgcount">🖼 {images.length}</span> : null}
+        {images.length ? <span className="rt-card2-imgcount">图 {images.length}</span> : null}
         <span className="rt-card2-id">#{entry.id}</span>
       </div>
 

@@ -1,5 +1,8 @@
 // 「从远程任务列表创建」的公共导入流：先落本地（建任务 + 逐张挂附件），再标远程完成。
-// 这条顺序沿用 nx-kv 历史版远程导入的刻意设计：反过来一旦本地写失败，任务两头都没了。
+// 顺序沿用 nx-kv 历史版远程导入的刻意设计：反过来一旦本地写失败，任务两头都没了。
+//
+// 建任务必须走宿主 createDraft：它会刷新前端队列缓存，否则自建的任务在页面上「找不到」。
+// 代价是编辑页在挂附件之前就打开了（正文里还没有图），所以挂完附件要刷新一次页面。
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
 
 export interface PreparedEntry {
@@ -35,8 +38,10 @@ export async function importRemoteEntry(
     body = body.replace(/!\[[^\]]*\]\([^)]*\/files\/[^)]*\)/g, '');
     body = body.replace(/\n{3,}/g, '\n\n').trim();
   }
+  // 用宿主的 createDraft：它负责刷新前端队列缓存并打开任务页。
   const created = await api.createDraft({ title: prepared.title, body }, { status: 'pending' });
   if (!created) throw new Error('本地任务创建失败（正文为空或落点无效）');
+  const taskId = created.id;
 
   const failures: string[] = [];
   // attach 按「cwd 或主题 key」定位任务；不带定位时服务端按自己进程的 cwd 找，必然 404。
@@ -49,7 +54,7 @@ export async function importRemoteEntry(
       const res = await fetch('/api/localtasks/attach', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: created.id, ...locate, path: img.path, name: img.name, kind: 'image' }),
+        body: JSON.stringify({ id: taskId, ...locate, path: img.path, name: img.name, kind: 'image' }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -60,13 +65,17 @@ export async function importRemoteEntry(
     }
   }
 
+  // 编辑页是 createDraft 打开后、挂附件之前加载的，正文还是「无图」的旧快照。
+  // 附件全部落库后刷新一次，让正文里的内嵌图片显示出来。
+  const needsReload = prepared.images.length > 0;
+
   // 暂存图片已挂到本机附件仓，清掉下载目录（失败不影响结果）。
   void api.rpc('cleanupPrepare', { entryId }).catch(() => undefined);
 
   const queue = queueNameOf(api);
   onStep?.('回填远程完成…');
   let markedDone = false;
-  const note = `已导入到本地队列「${queue}」#${created.id}${failures.length ? `（${failures.length} 张图片未挂上）` : ''}`;
+  const note = `已导入到本地队列「${queue}」#${taskId}${failures.length ? `（${failures.length} 张图片未挂上）` : ''}`;
   // 回填是幂等的：失败重试一次，仍失败由调用方明确提示（不能静默，否则会被再次领取）。
   for (let attempt = 0; attempt < 2 && !markedDone; attempt++) {
     try {
@@ -77,5 +86,9 @@ export async function importRemoteEntry(
       if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
     }
   }
-  return { taskId: created.id, failures, markedDone };
+  if (needsReload) {
+    // 先把远程回填做完再刷新，避免 fetch 被导航中断。
+    window.setTimeout(() => window.location.reload(), 200);
+  }
+  return { taskId, failures, markedDone };
 }
