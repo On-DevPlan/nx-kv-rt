@@ -41,7 +41,7 @@ function requireToken(ctx: PluginContext): string {
 
 export default definePlugin({
   id: 'nx-kv-rt',
-  version: '0.4.0',
+  version: '0.4.2',
   api: '^1',
   name: '远程共享任务',
   description: '从远程共享任务列表（devctr KV）创建本地任务：远程图片自动下载并挂为附件，领取后远程条目标记 done。',
