@@ -1,6 +1,6 @@
 // 新建页中间页（pretask 入口专用，不复用设置页看板）：
 // 只列「待办」条目 + 顶部 filter 快速检索 + 组切换；领取成功后中间页终止（自动关闭）。
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PluginClientApi } from 'nx-kv/plugin-sdk/client';
 import type { RtEntry, RtGroup } from '../shared/types.js';
 import { importRemoteEntry } from './import-flow.js';
@@ -25,24 +25,26 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const reqSeq = useRef(0);
 
   const refresh = useCallback(async () => {
+    const seq = ++reqSeq.current;
     setLoading(true);
     setErr('');
     try {
       const s = (await api.rpc('status')) as Status;
-      setStatus(s);
+      if (seq === reqSeq.current) setStatus(s);
       if (s.authed && s.groupId) {
         // 中间页只关心待办
         const data = (await api.rpc('listEntries', { groupId: s.groupId, status: 'open' })) as { entries: RtEntry[] };
-        setEntries(data.entries);
-      } else {
+        if (seq === reqSeq.current) setEntries(data.entries);
+      } else if (seq === reqSeq.current) {
         setEntries([]);
       }
     } catch (e) {
-      setErr(String((e as Error)?.message || e));
+      if (seq === reqSeq.current) setErr(String((e as Error)?.message || e));
     } finally {
-      setLoading(false);
+      if (seq === reqSeq.current) setLoading(false);
     }
   }, [api]);
 
@@ -57,23 +59,45 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
   }, [entries, q]);
 
   const targetTopic = String(api.ctx.topic?.name || api.ctx.dirKey || api.ctx.topicKey || '本地队列');
+  // 没有 pretask 上下文（直接访问 /remote 链接）时不知道任务该落到哪个队列，禁止领取。
+  const hasCtx = !!(api.ctx.dirKey || api.ctx.topicKey || api.ctx.groupId);
 
   async function switchGroup(groupId: number) {
     if (!status) return;
+    const prev = status.groupId;
     setStatus({ ...status, groupId });
     setEntries([]);
-    await api.rpc('setGroup', { groupId });
-    await refresh();
+    setErr('');
+    try {
+      await api.rpc('setGroup', { groupId });
+      await refresh();
+    } catch (e) {
+      // 切组失败：回滚选中项，避免界面组与服务端 groupId 不一致。
+      setStatus((s) => (s ? { ...s, groupId: prev } : s));
+      setErr(String((e as Error)?.message || e));
+    }
   }
 
   async function claim(entry: RtEntry) {
+    if (!hasCtx) {
+      setErr('当前页面没有任务落点上下文：请从「新建页 → 从远程任务列表创建」进入后再领取。');
+      return;
+    }
     setImporting(entry.id);
     setErr('');
     setMsg('');
     try {
       const r = await importRemoteEntry(api, entry.id);
       const imgNote = r.failures.length ? `；${r.failures.length} 张图片未挂上` : '';
-      setMsg(`已领取到「${targetTopic}」本地任务 #${r.taskId}${imgNote}`);
+      if (!r.markedDone) {
+        // 本地已建、远程没回填：不能关页也不能静默，否则该条会被再次领取造成重复任务。
+        setErr(`本地任务 #${r.taskId} 已创建，但远程回填失败（条目仍在待办）。请勿再次领取；可稍后手动重试或到远程面板标记完成。`);
+        await refresh();
+        return;
+      }
+      const done = `已领取到「${targetTopic}」本地任务 #${r.taskId}${imgNote}`;
+      setMsg(done);
+      api.toast?.(done); // 宿主级提示：页面关闭后仍可见
       // 中间页的终止：createDraft 通常已跳到新任务页；只有仍停在中间页时才主动关闭。
       window.setTimeout(() => {
         if (window.location.hash.includes('/plugin/nx-kv-rt/remote')) api.closePage?.();
@@ -118,6 +142,7 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
         />
         <span className="rt-picker-count">{filtered.length} 条待办</span>
         <span style={{ flex: 1 }} />
+        {!hasCtx ? <span className="rt-picker-count" title="直接从链接进入时没有任务落点">无落点上下文 · 不能领取</span> : null}
         <button className="rt-icon-btn" title="刷新" onClick={() => void refresh()}>↻</button>
         <button className="rt-btn rt-btn-ghost rt-btn-mini" title="关闭中间页" onClick={() => api.closePage?.()}>
           关闭
@@ -142,7 +167,7 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
       <div className="rt-picker-list">
         {filtered.map((e) => {
           const open = expanded.has(e.id);
-          const hasDetail = !!e.text || e.images.length > 0;
+          const hasDetail = !!e.text;
           return (
             <div className="rt-pick" key={e.id}>
               <button
@@ -172,7 +197,8 @@ export default function RemotePicker({ api }: { api: PluginClientApi }) {
               </div>
               <button
                 className="rt-btn rt-btn-primary rt-btn-small"
-                disabled={importing !== 0}
+                disabled={importing !== 0 || !hasCtx}
+                title={hasCtx ? undefined : '请从新建页 → 从远程任务列表创建进入'}
                 onClick={() => void claim(e)}
               >
                 {importing === e.id ? '领取中…' : '领取到本机'}

@@ -37,6 +37,8 @@ export default function EntryCard({
   const receipt = entry.status === 'done' && entry.doneNote ? entry.doneNote : '';
   const shortAuthor = String(entry.createdBy || '—').split('@')[0] || '—';
   const hasDetail = !!entry.text || images.length > 0;
+  // 正文里已内联同一批图片（fileIds 源自正文）：不再额外渲染缩略条，避免重复且撑高卡片。
+  const bodyHasImages = /!\[[^\]]*\]\([^)]*\/files\//.test(entry.text || '');
 
   return (
     <article className={`rt-card2${open ? ' is-open' : ''}`}>
@@ -62,7 +64,7 @@ export default function EntryCard({
       </div>
 
       {open && html ? <div className="rt-card2-body" dangerouslySetInnerHTML={{ __html: html }} /> : null}
-      {open && images.length ? (
+      {open && images.length && !bodyHasImages ? (
         <div className="rt-card2-imgs">
           {images.slice(0, 3).map((img, i) => (
             <button

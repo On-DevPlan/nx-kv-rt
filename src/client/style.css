@@ -15,7 +15,6 @@
   --rt-ok-soft: #f0fdf4;
   --rt-danger: #dc2626;
   --rt-danger-soft: #fef2f2;
-  --rt-warn: #d97706;
   --rt-radius: 8px;
   --rt-radius-sm: 6px;
   --rt-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.04);
@@ -229,7 +228,6 @@
 .rt-card-title { font-size: 13px; font-weight: 600; }
 .rt-badge { font-size: 10px; padding: 1px 7px; border-radius: 999px; background: var(--rt-hover); color: var(--rt-fg3); }
 .rt-badge-open { color: #15803d; background: var(--rt-ok-soft); }
-.rt-badge-img { color: #92400e; background: #fffbeb; }
 .rt-entry { border-top: 1px dashed var(--rt-border); padding: 8px 0; }
 .rt-entry:first-of-type { border-top: 0; }
 .rt-text { margin-top: 4px; font-size: 12px; color: var(--rt-fg2); white-space: pre-wrap; }
@@ -447,3 +445,7 @@
 .rt-pick-body p { margin: 2px 0; }
 .rt-pick-body pre { background: var(--rt-hover); border-radius: 6px; padding: 6px 8px; overflow: auto; }
 .rt-pick .rt-btn { flex: none; margin-top: 1px; }
+
+/* 正文链接：跟随主题强调色（避免浏览器默认蓝） */
+.rt-card2-body a, .rt-pick-body a, .rt-md-preview a { color: var(--rt-accent); }
+.rt-card2-body a:hover, .rt-pick-body a:hover, .rt-md-preview a:hover { text-decoration: underline; }

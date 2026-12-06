@@ -66,14 +66,16 @@ export async function importRemoteEntry(
   const queue = queueNameOf(api);
   onStep?.('回填远程完成…');
   let markedDone = false;
-  try {
-    await api.rpc('markDone', {
-      entryId,
-      note: `已导入到本地队列「${queue}」#${created.id}${failures.length ? `（${failures.length} 张图片未挂上）` : ''}`,
-    });
-    markedDone = true;
-  } catch {
-    // 远程回填失败不回滚本地任务：条目保持 open，用户可在远程面板手动标 done。
+  const note = `已导入到本地队列「${queue}」#${created.id}${failures.length ? `（${failures.length} 张图片未挂上）` : ''}`;
+  // 回填是幂等的：失败重试一次，仍失败由调用方明确提示（不能静默，否则会被再次领取）。
+  for (let attempt = 0; attempt < 2 && !markedDone; attempt++) {
+    try {
+      await api.rpc('markDone', { entryId, note });
+      markedDone = true;
+    } catch {
+      // 第一次失败等一下再试
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
+    }
   }
   return { taskId: created.id, failures, markedDone };
 }
