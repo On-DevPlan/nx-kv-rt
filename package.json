@@ -1,6 +1,6 @@
 {
   "name": "nx-kv-rt",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "nx-kv 远程共享任务：独立远程服务（条目展示 + 快速共享 + OIDC 统一登录）与 nx-kv pretask 插件（从远程任务创建本地任务、图片自动落附件）",
   "keywords": [
     "nx-kv",
